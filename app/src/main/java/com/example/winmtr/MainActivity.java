@@ -23,6 +23,7 @@ import java.io.FileDescriptor;
 import java.net.Inet4Address;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
+import java.net.SocketException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
@@ -155,13 +156,15 @@ public class MainActivity extends Activity {
                 if (ipv4 == null) {
                     throw new IllegalArgumentException("Host tidak memiliki alamat IPv4.");
                 }
+                Inet4Address resolvedAddress = ipv4;
                 mainHandler.post(() -> {
                     if (running) {
                         statusView.setText(
-                                "Memantau " + host + " (" + ipv4.getHostAddress() + ") melalui TCP/" + PORT);
+                                "Memantau " + host + " (" + resolvedAddress.getHostAddress()
+                                        + ") melalui TCP/" + PORT);
                     }
                 });
-                monitorLoop(ipv4);
+                monitorLoop(resolvedAddress);
             } catch (Exception e) {
                 mainHandler.post(() -> stopMonitoring("Kesalahan: " + messageFor(e)));
             }
@@ -211,6 +214,8 @@ public class MainActivity extends Activity {
                     }
                     return ProbeResult.failure(e.getMessage());
                 }
+            } catch (SocketException e) {
+                return ProbeResult.failure(messageFor(e));
             }
 
             StructPollfd pollfd = new StructPollfd();
