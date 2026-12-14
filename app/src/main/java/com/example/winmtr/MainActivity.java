@@ -221,16 +221,7 @@ public class MainActivity extends Activity {
                 return ProbeResult.timeout();
             }
 
-            int socketError = Os.getsockoptInt(fd, OsConstants.SOL_SOCKET, OsConstants.SO_ERROR);
-            boolean reached = socketError == 0 || socketError == OsConstants.ECONNREFUSED;
-            if (!reached && socketError != OsConstants.EHOSTUNREACH
-                    && socketError != OsConstants.ENETUNREACH
-                    && socketError != OsConstants.ETIMEDOUT) {
-                return ProbeResult.failure("Socket probe failed with errno " + socketError);
-            }
-            if (socketError == OsConstants.ETIMEDOUT) {
-                return ProbeResult.timeout();
-            }
+            boolean reached = (pollfd.revents & (OsConstants.POLLERR | OsConstants.POLLHUP)) == 0;
             return ProbeResult.reply(elapsedMillis(start), reached);
         } catch (ErrnoException e) {
             return ProbeResult.failure(e.getMessage());
