@@ -150,9 +150,17 @@ final class LanScanScreen extends ToolScreen {
 
             List<String[]> rows = new ArrayList<>(found);
             Collections.sort(rows, (a, b) -> Integer.compare(lastOctet(a[0]), lastOctet(b[0])));
+            StringBuilder detailBuilder = new StringBuilder();
+            for (String[] d : rows) {
+                detailBuilder.append(d[0]).append("  ").append(d[1]).append("  ").append(d[2]).append('\n');
+            }
+            final String detailText = detailBuilder.length() == 0
+                    ? "Tidak ada perangkat" : detailBuilder.toString().trim();
             post(session, () -> {
                 renderDevices(rows);
                 status.setText("Ditemukan " + rows.size() + " perangkat.");
+                saveHistory("Pindai perangkat", netInfo.getText() + " · " + rows.size() + " perangkat",
+                        detailText);
             });
         });
     }

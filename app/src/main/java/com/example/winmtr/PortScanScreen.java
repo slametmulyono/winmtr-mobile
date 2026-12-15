@@ -140,9 +140,17 @@ final class PortScanScreen extends ToolScreen {
             final String summary = "Terbuka: " + sorted.size()
                     + " · Tertutup: " + closed.get()
                     + " · Tidak merespons: " + filtered.get();
+            StringBuilder detailBuilder = new StringBuilder();
+            for (String[] row : rows) {
+                detailBuilder.append(row[0]).append("  ").append(row[1]).append("  ").append(row[2]).append('\n');
+            }
+            final String detailText = detailBuilder.length() == 0
+                    ? "Tidak ada port terbuka" : detailBuilder.toString().trim();
+            final String historySummary = host + " · " + sorted.size() + " port terbuka";
             post(session, () -> {
                 renderTable(table, HEADER, rows);
                 status.setText(summary);
+                saveHistory("Port scan", historySummary + " (" + summary + ")", detailText);
             });
         });
     }

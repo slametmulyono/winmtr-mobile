@@ -44,14 +44,37 @@ final class WifiScanScreen extends ToolScreen {
     private final BroadcastReceiver scanReceiver = new BroadcastReceiver() {
         @Override
         public void onReceive(Context context, Intent intent) {
+            boolean requested = scanRequested;
             if (scanRequested) {
                 scanRequested = false;
                 status.setText("Pindai selesai.");
             }
             loadResults();
             render();
+            if (requested) {
+                saveScan();
+            }
         }
     };
+
+    private void saveScan() {
+        int with24 = 0;
+        int with5 = 0;
+        StringBuilder details = new StringBuilder();
+        for (ScanResult r : results) {
+            String band = WifiUtil.bandFor(r.frequency);
+            if (band.equals("2.4 GHz")) {
+                with24++;
+            } else if (band.equals("5 GHz")) {
+                with5++;
+            }
+            String name = r.SSID == null || r.SSID.isEmpty() ? "(tersembunyi)" : r.SSID;
+            details.append(name).append("  ").append(r.level).append(" dBm  ch ")
+                    .append(WifiUtil.channelFor(r.frequency)).append("  ").append(band).append('\n');
+        }
+        String summary = results.size() + " jaringan · 2.4 GHz: " + with24 + " · 5 GHz: " + with5;
+        saveHistory("Scan Wi-Fi", summary, details.length() == 0 ? "Tidak ada jaringan" : details.toString().trim());
+    }
 
     WifiScanScreen(MainActivity activity) {
         super(activity);

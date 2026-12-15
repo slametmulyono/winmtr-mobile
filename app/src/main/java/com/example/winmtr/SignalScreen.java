@@ -183,6 +183,25 @@ final class SignalScreen extends ToolScreen {
         });
     }
 
+    @Override
+    protected void stopByUser(String message) {
+        if (internetStats.sent > 0 && ssidView != null) {
+            String summary = ssidView.getText() + " · " + rssiView.getText() + " dBm · internet "
+                    + ms(internetStats.avg()) + " · loss " + String.format(Locale.US, "%.0f%%", internetStats.lossPercent());
+            String details = "SSID: " + ssidView.getText() + "\n"
+                    + "BSSID: " + bssidView.getText() + "\n"
+                    + "Sinyal: " + rssiView.getText() + " dBm · band " + bandView.getText()
+                    + " · channel " + channelView.getText() + "\n"
+                    + "Kecepatan link: " + speedView.getText() + "\n"
+                    + "IP: " + ipView.getText() + " · gateway " + gatewayView.getText() + "\n"
+                    + "Gateway: " + ms(gatewayStats.avg()) + " rata-rata\n"
+                    + "Internet (" + INTERNET_IP + "): " + ms(internetStats.avg())
+                    + " rata-rata, loss " + String.format(Locale.US, "%.0f%%", internetStats.lossPercent());
+            saveHistory("Pantau sinyal", summary, details);
+        }
+        super.stopByUser(message);
+    }
+
     private void renderLatency() {
         if (gatewayPingView == null) {
             return;

@@ -31,6 +31,8 @@ final class TracerouteScreen extends ToolScreen {
     }
 
     private final List<Hop> hops = new ArrayList<>();
+    private String lastHost = "";
+    private boolean lastIcmp;
     private EditText hostInput;
     private Spinner modeSpinner;
     private LinearLayout table;
@@ -76,6 +78,8 @@ final class TracerouteScreen extends ToolScreen {
             return;
         }
         final boolean icmp = modeSpinner.getSelectedItemPosition() == 1;
+        lastHost = host;
+        lastIcmp = icmp;
         hops.clear();
         rawView.setText("");
         renderHops();
@@ -154,6 +158,25 @@ final class TracerouteScreen extends ToolScreen {
             rawView.setText("Output mentah TTL " + ttl + ":\n" + raw);
         }
         renderHops();
+    }
+
+    @Override
+    protected void stopByUser(String message) {
+        if (!hops.isEmpty()) {
+            StringBuilder details = new StringBuilder();
+            String last = "-";
+            for (int i = 0; i < hops.size(); i++) {
+                Hop hop = hops.get(i);
+                details.append(String.format(Locale.US, "TTL %d  %s  loss %.0f%%  rata-rata %s%n",
+                        i + 1, hop.address, hop.stats.lossPercent(), ms(hop.stats.avg())));
+                if (!hop.address.equals("-")) {
+                    last = hop.address;
+                }
+            }
+            saveHistory("Traceroute " + lastHost + (lastIcmp ? " (ICMP)" : " (TCP)"),
+                    hops.size() + " hop · hop terakhir " + last, details.toString().trim());
+        }
+        super.stopByUser(message);
     }
 
     private void renderHops() {

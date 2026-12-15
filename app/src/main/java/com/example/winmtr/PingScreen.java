@@ -26,6 +26,7 @@ final class PingScreen extends ToolScreen {
 
     private NetProbe.RttStats stats = new NetProbe.RttStats();
     private final List<String> recent = new ArrayList<>();
+    private String lastTarget = "";
 
     PingScreen(MainActivity activity) {
         super(activity);
@@ -79,6 +80,7 @@ final class PingScreen extends ToolScreen {
 
         stats = new NetProbe.RttStats();
         recent.clear();
+        lastTarget = host + (icmp ? " (ICMP)" : " (TCP/" + tcpPort + ")");
         renderPing();
         status.setText("Memulai…");
 
@@ -107,6 +109,22 @@ final class PingScreen extends ToolScreen {
                 }
             }
         });
+    }
+
+    @Override
+    protected void stopByUser(String message) {
+        if (stats.sent > 0) {
+            String summary = lastTarget + " · kirim " + stats.sent
+                    + " · loss " + String.format(Locale.US, "%.0f%%", stats.lossPercent())
+                    + " · rata-rata " + ms(stats.avg()) + " · jitter " + ms(stats.jitterOrNeg());
+            String details = "Kirim " + stats.sent + " · diterima " + stats.received
+                    + " · loss " + String.format(Locale.US, "%.0f%%", stats.lossPercent()) + "\n"
+                    + "Min " + ms(stats.minOrNeg()) + " · rata-rata " + ms(stats.avg())
+                    + " · maks " + ms(stats.maxOrNeg()) + "\n"
+                    + "Jitter " + ms(stats.jitterOrNeg());
+            saveHistory("Ping & jitter", summary, details);
+        }
+        super.stopByUser(message);
     }
 
     private void recordPing(double rtt, String note) {

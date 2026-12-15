@@ -97,10 +97,10 @@ abstract class ToolScreen {
         titleView.setTextColor(TEXT);
         header.addView(titleView, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
         ImageView logo = new ImageView(activity);
-        logo.setImageResource(R.drawable.qnet_logo);
+        logo.setImageResource(R.drawable.logo_smk);
         logo.setAdjustViewBounds(true);
         logo.setScaleType(ImageView.ScaleType.FIT_END);
-        header.addView(logo, new LinearLayout.LayoutParams(dp(84), dp(50)));
+        header.addView(logo, new LinearLayout.LayoutParams(dp(56), dp(56)));
         outer.addView(header);
 
         status = text("", 13, MUTED);
@@ -212,6 +212,11 @@ abstract class ToolScreen {
             session.stop();
         }
         updateButtons(false);
+    }
+
+    /** Menyimpan hasil uji ke riwayat dengan tanggal saat ini. Panggil dari main thread. */
+    protected void saveHistory(String tool, String summary, String details) {
+        History.add(activity, tool, summary, details);
     }
 
     protected void stopByUser(String message) {

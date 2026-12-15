@@ -6,11 +6,15 @@ import android.graphics.Color;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.animation.OvershootInterpolator;
 import android.widget.Button;
 import android.widget.FrameLayout;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
@@ -47,7 +51,10 @@ public class MainActivity extends Activity {
         nav = buildNav();
         root.addView(nav, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        setContentView(root);
+        FrameLayout frame = new FrameLayout(this);
+        frame.addView(root);
+        setContentView(frame);
+        showSplash(frame);
 
         selectTab(0);
 
@@ -281,6 +288,61 @@ public class MainActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT, dp(50));
         params.setMargins(0, dp(10), 0, 0);
         bannerContainer.addView(download, params);
+    }
+
+    /**
+     * Layar pembuka: logo QNET muncul membesar sambil memudar, lalu nama aplikasi dan versi.
+     * Hilang sendiri setelah sekitar 2 detik, atau langsung jika layar disentuh.
+     */
+    private void showSplash(FrameLayout frame) {
+        final LinearLayout splash = new LinearLayout(this);
+        splash.setOrientation(LinearLayout.VERTICAL);
+        splash.setGravity(Gravity.CENTER);
+        splash.setBackgroundColor(Color.WHITE);
+
+        final ImageView logo = new ImageView(this);
+        logo.setImageResource(R.drawable.logo_smk);
+        logo.setAdjustViewBounds(true);
+        splash.addView(logo, new LinearLayout.LayoutParams(dp(260), ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        final TextView name = new TextView(this);
+        name.setText("WinMTR Mobile");
+        name.setTextSize(22);
+        name.setTypeface(null, android.graphics.Typeface.BOLD);
+        name.setTextColor(ToolScreen.TEXT);
+        name.setGravity(Gravity.CENTER);
+        name.setPadding(0, dp(20), 0, 0);
+        splash.addView(name);
+
+        final TextView version = new TextView(this);
+        version.setText("Versi " + ToolsScreen.installedLabel(this));
+        version.setTextSize(14);
+        version.setTextColor(ToolScreen.MUTED);
+        version.setGravity(Gravity.CENTER);
+        version.setPadding(0, dp(6), 0, 0);
+        splash.addView(version);
+
+        logo.setAlpha(0f);
+        logo.setScaleX(0.6f);
+        logo.setScaleY(0.6f);
+        name.setAlpha(0f);
+        version.setAlpha(0f);
+        frame.addView(splash, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        logo.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(800)
+                .setInterpolator(new OvershootInterpolator(1.2f)).start();
+        name.animate().alpha(1f).setStartDelay(500).setDuration(500).start();
+        version.animate().alpha(1f).setStartDelay(700).setDuration(500).start();
+
+        final Handler handler = new Handler(Looper.getMainLooper());
+        final Runnable dismiss = () -> splash.animate().alpha(0f).setDuration(350)
+                .withEndAction(() -> frame.removeView(splash)).start();
+        handler.postDelayed(dismiss, 2000);
+        splash.setOnClickListener(v -> {
+            handler.removeCallbacks(dismiss);
+            dismiss.run();
+        });
     }
 
     private int dp(int value) {

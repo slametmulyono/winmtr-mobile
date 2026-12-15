@@ -151,6 +151,14 @@ final class SpeedScreen extends ToolScreen {
                 heroLabel.setText("DOWNLOAD");
                 heroUnit.setText("Mbps download");
                 uploadValue.setText(String.format(Locale.US, "%.1f", up));
+                String summary = String.format(Locale.US, "↓ %.1f Mbps · ↑ %.1f Mbps · latensi %s",
+                        down, up, ms(latency.avg()));
+                String details = "Server: " + base + "\n"
+                        + "Download: " + String.format(Locale.US, "%.2f Mbps", down) + "\n"
+                        + "Upload: " + String.format(Locale.US, "%.2f Mbps", up) + "\n"
+                        + "Latensi rata-rata: " + ms(latency.avg()) + " · jitter " + ms(latency.jitterOrNeg())
+                        + " · loss " + String.format(Locale.US, "%.0f%%", latency.lossPercent());
+                saveHistory("Uji kecepatan", summary, details);
             });
         });
     }
