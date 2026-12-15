@@ -9,17 +9,20 @@ import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
+import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.HttpURLConnection;
+import java.net.URLEncoder;
 import java.net.InetAddress;
 import java.net.URL;
 import java.net.UnknownHostException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -40,7 +43,8 @@ final class IpvFooScreen extends ToolScreen {
     private static final int MAX_HOSTS = 40;
     private static final int MAX_BYTES = 512 * 1024;
     private static final int TIMEOUT_MS = 8000;
-    private static final long LOOKUP_GAP_MS = 350L;
+    private static final long LOOKUP_GAP_MS = 700L;
+    private static final long RETRY_GAP_MS = 1200L;
     private static final int IPV4_COLOR = Color.rgb(140, 20, 20);
     private static final int IPV6_COLOR = Color.rgb(28, 120, 60);
     private static final int LINE_COLOR = Color.rgb(200, 205, 215);
@@ -51,8 +55,11 @@ final class IpvFooScreen extends ToolScreen {
 
     private EditText urlInput;
     private LinearLayout table;
-    /** Hanya diakses dari thread kerja, jadi tidak perlu sinkronisasi. */
+    /** Hasil per IP untuk pemeriksaan ini. */
     private final Map<String, String> asnCache = new HashMap<>();
+    /** Cache antar-pemeriksaan: per /24 (IPv4) atau per IP (IPv6), dan nama organisasi per ASN. */
+    private static final Map<String, String> CYMRU_CACHE = new ConcurrentHashMap<>();
+    private static final Map<String, String> ORG_CACHE = new ConcurrentHashMap<>();
 
     IpvFooScreen(MainActivity activity) {
         super(activity);
@@ -204,48 +211,184 @@ final class IpvFooScreen extends ToolScreen {
         return ips;
     }
 
-    /** Ringkasan "AS15169 · Google LLC · US" dari ipwho.is. Hasil disimpan per IP. */
+    /**
+     * ASN dan organisasi: Team Cymru lewat DNS-over-HTTPS (dicoba dua kali), lalu ipwho.is.
+     * Kalau semua gagal, teksnya menyebut alasan tiap sumber. Hasil disimpan per IP.
+     */
     private String lookupAsn(String ip) {
         if (asnCache.containsKey(ip)) {
             return asnCache.get(ip);
         }
-        String result = "ASN tidak diketahui";
-        HttpURLConnection conn = null;
         try {
             Thread.sleep(LOOKUP_GAP_MS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+        String cymruWhy = "-";
+        String ipwhoWhy = "-";
+        String result = null;
+        for (int attempt = 0; attempt < 2 && result == null; attempt++) {
+            if (attempt > 0) {
+                try {
+                    Thread.sleep(RETRY_GAP_MS);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            }
+            try {
+                result = cymruAsn(ip);
+            } catch (IOException e) {
+                cymruWhy = describe(e);
+            }
+        }
+        if (result == null) {
+            try {
+                result = ipwhoAsn(ip);
+            } catch (IOException e) {
+                ipwhoWhy = describe(e);
+            }
+        }
+        if (result == null) {
+            result = "ASN tidak diketahui (cymru: " + cymruWhy + "; ipwho: " + ipwhoWhy + ")";
+        }
+        asnCache.put(ip, result);
+        return result;
+    }
+
+    /** Teks singkat penyebab error, misalnya "SocketTimeoutException: timeout". */
+    private static String describe(Exception e) {
+        String msg = e.getMessage() == null ? "" : e.getMessage();
+        String text = e.getClass().getSimpleName() + (msg.isEmpty() ? "" : ": " + msg);
+        return text.length() > 80 ? text.substring(0, 80) + "..." : text;
+    }
+
+    /** Ringkasan "AS15169 · Google LLC · US" dari ipwho.is. Melempar IOException jika gagal. */
+    private static String ipwhoAsn(String ip) throws IOException {
+        HttpURLConnection conn = null;
+        try {
             conn = (HttpURLConnection) new URL("https://ipwho.is/" + ip).openConnection();
             conn.setConnectTimeout(TIMEOUT_MS);
             conn.setReadTimeout(TIMEOUT_MS);
             JSONObject d = new JSONObject(readAll(conn.getInputStream()));
-            if (d.optBoolean("success", false)) {
-                JSONObject c = d.optJSONObject("connection");
-                List<String> parts = new ArrayList<>();
-                if (c != null && c.optLong("asn", 0) > 0) {
-                    parts.add("AS" + c.optLong("asn"));
-                }
-                String org = c == null ? "" : c.optString("isp", c.optString("org", ""));
-                if (!org.isEmpty()) {
-                    parts.add(org);
-                }
-                String country = d.optString("country_code", "");
-                if (!country.isEmpty()) {
-                    parts.add(country);
-                }
-                if (!parts.isEmpty()) {
-                    result = DnsScreen.joinWith(" · ", parts);
-                }
+            if (!d.optBoolean("success", false)) {
+                throw new IOException("ditolak " + d.optString("message", ""));
             }
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-        } catch (IOException | RuntimeException | JSONException ignored) {
-            result = "ASN gagal diambil";
+            JSONObject c = d.optJSONObject("connection");
+            List<String> parts = new ArrayList<>();
+            if (c != null && c.optLong("asn", 0) > 0) {
+                parts.add("AS" + c.optLong("asn"));
+            }
+            String org = c == null ? "" : c.optString("isp", c.optString("org", ""));
+            if (!org.isEmpty()) {
+                parts.add(org);
+            }
+            String country = d.optString("country_code", "");
+            if (!country.isEmpty()) {
+                parts.add(country);
+            }
+            if (parts.isEmpty()) {
+                throw new IOException("data kosong");
+            }
+            return DnsScreen.joinWith(" · ", parts);
+        } catch (JSONException e) {
+            throw new IOException(e);
         } finally {
             if (conn != null) {
                 conn.disconnect();
             }
         }
-        asnCache.put(ip, result);
+    }
+
+    /**
+     * Cadangan ASN lewat Team Cymru, dibaca sebagai TXT melalui DNS-over-HTTPS (HTTPS, bukan UDP 53).
+     * Melempar IOException jika gagal.
+     */
+    private static String cymruAsn(String ip) throws IOException {
+        byte[] b = InetAddress.getByName(ip).getAddress();
+        boolean v4 = b.length == 4;
+        String key = v4 ? (b[0] & 0xFF) + "." + (b[1] & 0xFF) + "." + (b[2] & 0xFF) : ip;
+        String cached = CYMRU_CACHE.get(key);
+        if (cached != null) {
+            return cached;
+        }
+        String name;
+        if (v4) {
+            name = (b[3] & 0xFF) + "." + (b[2] & 0xFF) + "." + (b[1] & 0xFF) + "." + (b[0] & 0xFF)
+                    + ".origin.asn.cymru.com";
+        } else {
+            StringBuilder hex = new StringBuilder();
+            for (byte x : b) {
+                hex.append(String.format(Locale.US, "%02x", x & 0xFF));
+            }
+            StringBuilder rev = new StringBuilder();
+            for (int i = hex.length() - 1; i >= 0; i--) {
+                rev.append(hex.charAt(i));
+                rev.append('.');
+            }
+            name = rev + "origin6.asn.cymru.com";
+        }
+        List<String> origin = dohTxt(name);
+        if (origin.isEmpty()) {
+            throw new IOException("tidak ada data origin");
+        }
+        String[] o = origin.get(0).split("\\|");
+        String asn = o[0].trim();
+        String cc = o.length > 2 ? o[2].trim() : "";
+        String org = ORG_CACHE.get(asn);
+        if (org == null) {
+            org = "";
+            List<String> as = dohTxt("AS" + asn + ".asn.cymru.com");
+            if (!as.isEmpty()) {
+                String[] a = as.get(0).split("\\|");
+                if (a.length >= 5) {
+                    org = a[4].trim();
+                }
+            }
+            if (!org.isEmpty()) {
+                ORG_CACHE.put(asn, org);
+            }
+        }
+        List<String> parts = new ArrayList<>();
+        parts.add("AS" + asn);
+        if (!org.isEmpty()) {
+            parts.add(org);
+        }
+        if (!cc.isEmpty() && !org.endsWith(cc)) {
+            parts.add(cc);
+        }
+        String result = DnsScreen.joinWith(" · ", parts);
+        CYMRU_CACHE.put(key, result);
         return result;
+    }
+
+    private static List<String> dohTxt(String name) throws IOException {
+        List<String> out = new ArrayList<>();
+        HttpURLConnection conn = null;
+        try {
+            conn = (HttpURLConnection) new URL("https://cloudflare-dns.com/dns-query?name="
+                    + URLEncoder.encode(name, "UTF-8") + "&type=16").openConnection();
+            conn.setRequestProperty("Accept", "application/dns-json");
+            conn.setConnectTimeout(TIMEOUT_MS);
+            conn.setReadTimeout(TIMEOUT_MS);
+            JSONObject d = new JSONObject(readAll(conn.getInputStream()));
+            JSONArray answers = d.optJSONArray("Answer");
+            if (answers == null) {
+                return out;
+            }
+            for (int i = 0; i < answers.length(); i++) {
+                JSONObject a = answers.getJSONObject(i);
+                if (a.optInt("type") == 16) {
+                    out.add(a.optString("data", "").replace("\"", ""));
+                }
+            }
+        } catch (JSONException e) {
+            throw new IOException(e);
+        } finally {
+            if (conn != null) {
+                conn.disconnect();
+            }
+        }
+        return out;
     }
 
     /** HTML halaman; gagal dibaca berarti hanya domain halaman yang diperiksa. */
