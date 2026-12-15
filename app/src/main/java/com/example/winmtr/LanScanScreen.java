@@ -11,7 +11,10 @@ import android.widget.TextView;
 import java.io.BufferedReader;
 import java.io.FileReader;
 import java.io.IOException;
+import java.io.InputStream;
 import java.net.ConnectException;
+import java.net.HttpURLConnection;
+import java.net.URL;
 import java.net.DatagramPacket;
 import java.net.DatagramSocket;
 import java.net.InetAddress;
@@ -36,6 +39,7 @@ final class LanScanScreen extends ToolScreen {
     private static final int[] PROBE_PORTS = {80, 443, 22, 445, 5555, 62078};
     private static final int PROBE_TIMEOUT_MS = 300;
     private static final int NB_TIMEOUT_MS = 700;
+    private static final int SSDP_TIMEOUT_MS = 800;
     private static final int THREADS = 32;
     private static final String[] HEADER = {"IP", "Nama", "MAC"};
 
@@ -79,7 +83,15 @@ final class LanScanScreen extends ToolScreen {
             TextView name = text(d[1].equals("-") ? "Perangkat" : d[1], 15, TEXT);
             name.setTypeface(null, android.graphics.Typeface.BOLD);
             names.addView(name);
-            names.addView(text(d[0] + (d[2].equals("-") ? "" : " · " + d[2]), 12, MUTED));
+            List<String> sub = new ArrayList<>();
+            sub.add(d[0]);
+            if (d.length > 3 && !d[3].equals("-")) {
+                sub.add("Merek: " + d[3]);
+            }
+            if (!d[2].equals("-")) {
+                sub.add(d[2]);
+            }
+            names.addView(text(joinParts(sub), 12, MUTED));
             r.addView(names, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
             if (d[0].equals(gatewayIp)) {
                 r.addView(tag("Gateway", PRIMARY, Color.rgb(226, 236, 255)));
@@ -111,6 +123,7 @@ final class LanScanScreen extends ToolScreen {
         final Map<String, String> arp = readArp();
         final String dnsServer = dhcp.dns1 == 0 ? null : NetProbe.formatIp(dhcp.dns1);
         final String ownName = android.os.Build.MODEL;
+        final String ownBrand = capitalize(android.os.Build.MANUFACTURER);
 
         selfIp = NetProbe.formatIp(dhcp.ipAddress);
         gatewayIp = dhcp.gateway == 0 ? "" : NetProbe.formatIp(dhcp.gateway);
@@ -155,7 +168,7 @@ final class LanScanScreen extends ToolScreen {
 
             List<String[]> rows = new ArrayList<>(found);
             // Perangkat sendiri tidak dipindai, jadi ditambahkan manual agar tag "Saya" muncul.
-            rows.add(new String[]{selfIpFinal(prefix, self), ownName, "-"});
+            rows.add(new String[]{selfIpFinal(prefix, self), ownName, "-", ownBrand});
             Collections.sort(rows, (a, b) -> Integer.compare(lastOctet(a[0]), lastOctet(b[0])));
             StringBuilder detailBuilder = new StringBuilder();
             for (String[] d : rows) {
@@ -198,7 +211,7 @@ final class LanScanScreen extends ToolScreen {
             if (dnsServer != null) {
                 DnsScreen.DnsAnswer ptr = DnsScreen.query(dnsServer, DnsScreen.reverse(ip) + ".in-addr.arpa", 12);
                 if (ptr.error == null && !ptr.names.isEmpty()) {
-                    name = ptr.names.get(0);
+                    name = stripLan(ptr.names.get(0));
                 }
             }
             if (name == null) {
@@ -208,7 +221,8 @@ final class LanScanScreen extends ToolScreen {
                 name = "-";
             }
             String mac = arp.containsKey(ip) ? arp.get(ip) : "-";
-            return new String[]{ip, name, mac};
+            String brand = ssdpBrand(ip);
+            return new String[]{ip, name, mac, brand == null ? "-" : brand};
         } catch (IOException e) {
             return null;
         }
@@ -300,6 +314,109 @@ final class LanScanScreen extends ToolScreen {
 
     private static byte[] toBytes(int ip) {
         return new byte[]{(byte) ip, (byte) (ip >> 8), (byte) (ip >> 16), (byte) (ip >>> 24)};
+    }
+
+    /** Membuang akhiran ".lan" dari nama yang diberikan router, misalnya "TOTOLINK.lan" menjadi "TOTOLINK". */
+    static String stripLan(String name) {
+        String lower = name.toLowerCase(java.util.Locale.US);
+        if (lower.endsWith(".lan")) {
+            return name.substring(0, name.length() - 4);
+        }
+        return name;
+    }
+
+    static String capitalize(String s) {
+        if (s == null || s.isEmpty()) {
+            return "-";
+        }
+        return Character.toUpperCase(s.charAt(0)) + s.substring(1);
+    }
+
+    static String joinParts(List<String> parts) {
+        StringBuilder sb = new StringBuilder();
+        for (String p : parts) {
+            if (sb.length() > 0) {
+                sb.append(" · ");
+            }
+            sb.append(p);
+        }
+        return sb.toString();
+    }
+
+    /**
+     * Merek lewat UPnP/SSDP: kirim M-SEARCH langsung ke perangkat, lalu baca manufacturer dan
+     * modelName dari deskripsi XML-nya. Perangkat yang tidak menjawab SSDP (kebanyakan ponsel) mengembalikan null.
+     */
+    static String ssdpBrand(String ip) {
+        String request = "M-SEARCH * HTTP/1.1\r\nHOST: 239.255.255.250:1900\r\n"
+                + "MAN: \"ssdp:discover\"\r\nMX: 1\r\nST: ssdp:all\r\n\r\n";
+        try (DatagramSocket socket = new DatagramSocket()) {
+            socket.setSoTimeout(SSDP_TIMEOUT_MS);
+            byte[] out = request.getBytes(java.nio.charset.StandardCharsets.US_ASCII);
+            socket.send(new DatagramPacket(out, out.length, InetAddress.getByName(ip), 1900));
+            byte[] buf = new byte[2048];
+            DatagramPacket reply = new DatagramPacket(buf, buf.length);
+            socket.receive(reply);
+            String text = new String(buf, 0, reply.getLength(), java.nio.charset.StandardCharsets.US_ASCII);
+            String location = httpHeader(text, "LOCATION");
+            if (location != null) {
+                String xml = httpGetSmall(location);
+                if (xml != null) {
+                    String manufacturer = xmlTag(xml, "manufacturer");
+                    String model = xmlTag(xml, "modelName");
+                    if (manufacturer != null) {
+                        return model == null ? manufacturer : manufacturer + " " + model;
+                    }
+                }
+            }
+            String server = httpHeader(text, "SERVER");
+            return server == null ? null : server.trim();
+        } catch (IOException | RuntimeException e) {
+            return null;
+        }
+    }
+
+    private static String httpHeader(String text, String name) {
+        for (String line : text.split("\r\n")) {
+            int colon = line.indexOf(':');
+            if (colon > 0 && line.substring(0, colon).trim().equalsIgnoreCase(name)) {
+                return line.substring(colon + 1).trim();
+            }
+        }
+        return null;
+    }
+
+    private static String xmlTag(String xml, String tag) {
+        java.util.regex.Matcher m = java.util.regex.Pattern
+                .compile("<" + tag + ">([^<]{1,120})</" + tag + ">").matcher(xml);
+        return m.find() ? m.group(1).trim() : null;
+    }
+
+    private static String httpGetSmall(String url) {
+        HttpURLConnection conn = null;
+        try {
+            conn = (HttpURLConnection) new URL(url).openConnection();
+            conn.setConnectTimeout(SSDP_TIMEOUT_MS);
+            conn.setReadTimeout(SSDP_TIMEOUT_MS);
+            if (conn.getResponseCode() != 200) {
+                return null;
+            }
+            StringBuilder sb = new StringBuilder();
+            try (InputStream in = conn.getInputStream()) {
+                byte[] buf = new byte[4096];
+                int n;
+                while (sb.length() < 32768 && (n = in.read(buf)) > 0) {
+                    sb.append(new String(buf, 0, n, java.nio.charset.StandardCharsets.UTF_8));
+                }
+            }
+            return sb.toString();
+        } catch (IOException | RuntimeException e) {
+            return null;
+        } finally {
+            if (conn != null) {
+                conn.disconnect();
+            }
+        }
     }
 
     private static int lastOctet(String ip) {

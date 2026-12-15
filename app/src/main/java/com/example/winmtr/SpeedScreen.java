@@ -16,6 +16,8 @@ import java.net.HttpURLConnection;
 import java.net.Inet4Address;
 import java.net.URI;
 import java.net.URL;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Locale;
 import java.util.Random;
 
@@ -32,6 +34,11 @@ final class SpeedScreen extends ToolScreen {
     private static final long DOWNLOAD_PART = 25L * 1024 * 1024;
 
     private EditText baseInput;
+    private TextView deviceView;
+    private TextView ispView;
+    private TextView ipView;
+    private TextView serverView;
+    private TextView pathView;
     private TextView heroLabel;
     private TextView heroValue;
     private TextView heroUnit;
@@ -51,6 +58,15 @@ final class SpeedScreen extends ToolScreen {
 
     @Override
     protected void build() {
+        LinearLayout info = card();
+        info.addView(label("Perangkat & jalur"));
+        deviceView = infoLine(info, "Perangkat penguji");
+        ispView = infoLine(info, "ISP");
+        ipView = infoLine(info, "IP publik");
+        serverView = infoLine(info, "Server edge");
+        pathView = infoLine(info, "Jalur");
+        deviceView.setText(LanScanScreen.capitalize(android.os.Build.MANUFACTURER) + " " + android.os.Build.MODEL);
+
         LinearLayout hero = card();
         hero.setGravity(Gravity.CENTER_HORIZONTAL);
         heroLabel = text("SIAP DIUJI", 12, MUTED);
@@ -78,6 +94,19 @@ final class SpeedScreen extends ToolScreen {
         addStartStop("Mulai uji", this::start, "Uji dihentikan.");
         content.addView(text("Server pihak ketiga yang bisa diganti di atas. Hasil bergantung pada server dan koneksi.",
                 12, MUTED));
+    }
+
+    /** Satu baris "judul: nilai" di kartu info. Mengembalikan TextView nilainya. */
+    private TextView infoLine(LinearLayout parent, String key) {
+        LinearLayout r = row();
+        r.setPadding(0, dp(4), 0, dp(4));
+        TextView k = text(key, 13, MUTED);
+        r.addView(k, new LinearLayout.LayoutParams(dp(120), ViewGroup.LayoutParams.WRAP_CONTENT));
+        TextView v = text("-", 13, TEXT);
+        v.setTypeface(null, Typeface.BOLD);
+        r.addView(v, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        parent.addView(r);
+        return v;
     }
 
     /** Kartu kecil di baris metrik. Mengembalikan TextView nilainya. */
@@ -123,6 +152,32 @@ final class SpeedScreen extends ToolScreen {
             URI uri = URI.create(base);
             Inet4Address ip = NetProbe.resolveIpv4(uri.getHost());
 
+            // Info ISP dan server edge dari header respons (cf-meta-*).
+            final Meta meta = fetchMeta(base);
+            if (meta.asn.equals("-") && !meta.ip.equals("-")) {
+                // Header tidak menyertakan ASN: cari dari IP publik lewat Team Cymru.
+                DnsScreen.DnsAnswer origin = DnsScreen.query("1.1.1.1",
+                        DnsScreen.reverse(meta.ip) + ".origin.asn.cymru.com", 16);
+                if (origin.error == null && !origin.texts.isEmpty()) {
+                    String[] parts = origin.texts.get(0).split("\\|");
+                    if (parts.length >= 1) {
+                        meta.asn = parts[0].trim();
+                    }
+                }
+            }
+            String asnName = "-";
+            if (!meta.asn.equals("-")) {
+                DnsScreen.DnsAnswer as = DnsScreen.query("1.1.1.1", "AS" + meta.asn + ".asn.cymru.com", 16);
+                if (as.error == null && !as.texts.isEmpty()) {
+                    String[] parts = as.texts.get(0).split("\\|");
+                    if (parts.length >= 5) {
+                        asnName = parts[4].trim();
+                    }
+                }
+            }
+            final String ispName = asnName;
+            post(session, () -> showMeta(meta, ispName));
+
             NetProbe.RttStats latency = new NetProbe.RttStats();
             post(session, () -> heroLabel.setText("LATENSI"));
             for (int i = 0; i < 5 && session.active; i++) {
@@ -145,6 +200,30 @@ final class SpeedScreen extends ToolScreen {
                 heroUnit.setText("Mbps");
             });
             double up = upload(session, base);
+
+            // Jalur ke server uji: hop per hop lewat ICMP, berhenti saat tujuan tercapai.
+            List<String> hops = new ArrayList<>();
+            post(session, () -> pathView.setText("Menelusuri jalur…"));
+            for (int ttl = 1; ttl <= 12 && session.active; ttl++) {
+                NetProbe.IcmpHop hop;
+                try {
+                    hop = NetProbe.icmpTraceProbe(uri.getHost(), ttl);
+                } catch (IOException e) {
+                    break;
+                }
+                boolean silent = hop.address == null || hop.address.equals("-") || hop.address.equals("*");
+                String line = silent ? ttl + ". *"
+                        : ttl + ". " + hop.address + (hop.rttMs >= 0
+                        ? String.format(Locale.US, " (%.0f ms)", hop.rttMs) : "");
+                hops.add(line);
+                final String snapshot = DnsScreen.joinWith("\n", hops);
+                post(session, () -> pathView.setText(snapshot));
+                if (hop.reached) {
+                    break;
+                }
+            }
+            final String pathText = hops.isEmpty() ? "Tidak ada hasil" : DnsScreen.joinWith("\n", hops);
+            post(session, () -> pathView.setText(pathText));
 
             post(session, () -> {
                 heroValue.setText(String.format(Locale.US, "%.1f", down));
@@ -258,6 +337,55 @@ final class SpeedScreen extends ToolScreen {
             throw new IOException("Upload ditolak server, HTTP " + code);
         }
         return mbps(total, System.nanoTime() - start);
+    }
+
+    /** Info dari header cf-meta-* pada respons Cloudflare: IP publik, ASN, kota, dan server edge. */
+    static final class Meta {
+        String ip = "-";
+        String asn = "-";
+        String colo = "-";
+        String country = "-";
+        String city = "-";
+    }
+
+    private static Meta fetchMeta(String base) {
+        Meta meta = new Meta();
+        HttpURLConnection conn = null;
+        try {
+            conn = (HttpURLConnection) new URL(base + "/__down?bytes=1").openConnection();
+            conn.setConnectTimeout(8000);
+            conn.setReadTimeout(8000);
+            conn.connect();
+            meta.ip = headerOr(conn, "cf-meta-ip", meta.ip);
+            meta.asn = headerOr(conn, "cf-meta-asn", meta.asn);
+            meta.colo = headerOr(conn, "cf-meta-colo", meta.colo);
+            meta.country = headerOr(conn, "cf-meta-country", meta.country);
+            meta.city = headerOr(conn, "cf-meta-city", meta.city);
+            try (InputStream in = conn.getInputStream()) {
+                while (in.read() >= 0) {
+                    // Konten diabaikan; header sudah cukup.
+                }
+            }
+        } catch (IOException | RuntimeException ignored) {
+            // Info tambahan bersifat opsional.
+        } finally {
+            if (conn != null) {
+                conn.disconnect();
+            }
+        }
+        return meta;
+    }
+
+    private static String headerOr(HttpURLConnection conn, String name, String fallback) {
+        String value = conn.getHeaderField(name);
+        return value == null || value.isEmpty() ? fallback : value;
+    }
+
+    private void showMeta(Meta meta, String isp) {
+        ispView.setText(isp.equals("-") ? meta.asn : isp + " (AS" + meta.asn + ")");
+        ipView.setText(meta.ip);
+        String place = meta.city.equals("-") ? meta.country : meta.city + ", " + meta.country;
+        serverView.setText("Edge " + meta.colo + " · " + place);
     }
 
     private static double mbps(long bytes, long nanos) {
