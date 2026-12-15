@@ -11,6 +11,7 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.widget.Button;
 import android.widget.EditText;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
@@ -95,6 +96,11 @@ abstract class ToolScreen {
         titleView.setTypeface(null, Typeface.BOLD);
         titleView.setTextColor(TEXT);
         header.addView(titleView, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        ImageView logo = new ImageView(activity);
+        logo.setImageResource(R.drawable.qnet_logo);
+        logo.setAdjustViewBounds(true);
+        logo.setScaleType(ImageView.ScaleType.FIT_END);
+        header.addView(logo, new LinearLayout.LayoutParams(dp(84), dp(50)));
         outer.addView(header);
 
         status = text("", 13, MUTED);
