@@ -306,7 +306,7 @@ public class MainActivity extends Activity {
         splash.addView(logo, new LinearLayout.LayoutParams(dp(260), ViewGroup.LayoutParams.WRAP_CONTENT));
 
         final TextView name = new TextView(this);
-        name.setText("WinMTR Mobile");
+        name.setText("WinMTR Skaliska");
         name.setTextSize(22);
         name.setTypeface(null, android.graphics.Typeface.BOLD);
         name.setTextColor(ToolScreen.TEXT);

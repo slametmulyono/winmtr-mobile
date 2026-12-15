@@ -176,7 +176,7 @@ final class UpdateChecker {
                 : new Notification.Builder(context);
         Notification notification = builder
                 .setSmallIcon(android.R.drawable.stat_sys_download_done)
-                .setContentTitle("Pembaruan WinMTR Mobile tersedia")
+                .setContentTitle("Pembaruan WinMTR Skaliska tersedia")
                 .setContentText("Versi " + release.version + " siap diunduh. Ketuk untuk mengunduh APK.")
                 .setContentIntent(pending)
                 .setAutoCancel(true)
