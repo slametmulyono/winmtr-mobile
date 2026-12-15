@@ -1,8 +1,12 @@
 package com.example.winmtr;
 
 import android.graphics.Color;
+import android.graphics.Typeface;
 import android.text.InputType;
+import android.view.Gravity;
+import android.view.ViewGroup;
 import android.widget.EditText;
+import android.widget.LinearLayout;
 import android.widget.TextView;
 
 import java.io.IOException;
@@ -16,17 +20,25 @@ import java.util.Locale;
 import java.util.Random;
 
 /**
- * Uji kecepatan HTTPS: latensi TCP, download, dan upload. Server dapat diganti
- * (default server publik pihak ketiga). Hanya https, karena cleartext diblokir.
+ * Tab Speed: uji latensi TCP, download, dan upload lewat HTTPS. Angka utama besar
+ * di tengah seperti tampilan speed test. Server dapat diganti.
  */
 final class SpeedScreen extends ToolScreen {
     private static final String DEFAULT_BASE = "https://speed.cloudflare.com";
     private static final long PHASE_MS = 10_000L;
-    private static final long UI_INTERVAL_NS = 500_000_000L;
+    private static final long UI_INTERVAL_NS = 300_000_000L;
     private static final int CHUNK = 64 * 1024;
+    /** Server Cloudflare menolak satu permintaan di atas ~100 MB (HTTP 403). */
+    private static final long DOWNLOAD_PART = 25L * 1024 * 1024;
 
     private EditText baseInput;
-    private TextView resultView;
+    private TextView heroLabel;
+    private TextView heroValue;
+    private TextView heroUnit;
+    private TextView uploadValue;
+    private TextView latencyValue;
+    private TextView jitterValue;
+    private TextView lossValue;
 
     SpeedScreen(MainActivity activity) {
         super(activity);
@@ -34,18 +46,58 @@ final class SpeedScreen extends ToolScreen {
 
     @Override
     protected String title() {
-        return "Uji kecepatan";
+        return "Speed";
     }
 
     @Override
     protected void build() {
-        baseInput = input("Base URL server (https://)", DEFAULT_BASE, InputType.TYPE_CLASS_TEXT
-                | InputType.TYPE_TEXT_VARIATION_URI);
+        LinearLayout hero = card();
+        hero.setGravity(Gravity.CENTER_HORIZONTAL);
+        heroLabel = text("SIAP DIUJI", 12, MUTED);
+        heroLabel.setTypeface(null, Typeface.BOLD);
+        heroLabel.setGravity(Gravity.CENTER);
+        hero.addView(heroLabel);
+        heroValue = text("--", 64, TEXT);
+        heroValue.setTypeface(null, Typeface.BOLD);
+        heroValue.setGravity(Gravity.CENTER);
+        hero.addView(heroValue);
+        heroUnit = text("Mbps download", 15, MUTED);
+        heroUnit.setGravity(Gravity.CENTER);
+        hero.addView(heroUnit);
+
+        LinearLayout metrics = row();
+        metrics.setPadding(0, 0, 0, dp(12));
+        uploadValue = metricCard(metrics, "Upload", "Mbps");
+        latencyValue = metricCard(metrics, "Latensi", "ms");
+        jitterValue = metricCard(metrics, "Jitter", "ms");
+        lossValue = metricCard(metrics, "Loss TCP", "%");
+        content.addView(metrics);
+
+        baseInput = input("Base URL server (https://)", DEFAULT_BASE,
+                InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
         addStartStop("Mulai uji", this::start, "Uji dihentikan.");
-        resultView = text("", 14, Color.rgb(35, 48, 62));
-        content.addView(resultView);
-        content.addView(text("Uji memakai server pihak ketiga yang bisa diganti di atas. "
-                + "Hasil bergantung pada server dan koneksi.", 12, Color.DKGRAY));
+        content.addView(text("Server pihak ketiga yang bisa diganti di atas. Hasil bergantung pada server dan koneksi.",
+                12, MUTED));
+    }
+
+    /** Kartu kecil di baris metrik. Mengembalikan TextView nilainya. */
+    private TextView metricCard(LinearLayout parent, String label, String unit) {
+        LinearLayout c = new LinearLayout(activity);
+        c.setOrientation(LinearLayout.VERTICAL);
+        c.setBackground(rounded(CARD, 16));
+        c.setPadding(dp(10), dp(12), dp(10), dp(12));
+        c.setElevation(dp(1));
+        TextView lbl = text(label, 12, MUTED);
+        lbl.setTypeface(null, Typeface.BOLD);
+        c.addView(lbl);
+        TextView value = text("--", 20, TEXT);
+        value.setTypeface(null, Typeface.BOLD);
+        c.addView(value);
+        c.addView(text(unit, 11, MUTED));
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1);
+        params.setMargins(0, 0, dp(6), 0);
+        parent.addView(c, params);
+        return value;
     }
 
     private void start() {
@@ -58,7 +110,13 @@ final class SpeedScreen extends ToolScreen {
             return;
         }
         final String base = trimmed;
-        resultView.setText("");
+        heroValue.setText("--");
+        heroLabel.setText("MENYIAPKAN");
+        heroUnit.setText("");
+        uploadValue.setText("--");
+        latencyValue.setText("--");
+        jitterValue.setText("--");
+        lossValue.setText("--");
         status.setText("Memulai…");
 
         startSession("speed", session -> {
@@ -66,22 +124,34 @@ final class SpeedScreen extends ToolScreen {
             Inet4Address ip = NetProbe.resolveIpv4(uri.getHost());
 
             NetProbe.RttStats latency = new NetProbe.RttStats();
-            post(session, () -> status.setText("Mengukur latensi…"));
+            post(session, () -> heroLabel.setText("LATENSI"));
             for (int i = 0; i < 5 && session.active; i++) {
                 latency.record(NetProbe.tcpPing(ip, 443, 3000));
             }
+            post(session, () -> {
+                latencyValue.setText(latency.avg() < 0 ? "*" : String.format(Locale.US, "%.0f", latency.avg()));
+                jitterValue.setText(latency.jitterOrNeg() < 0 ? "*" : String.format(Locale.US, "%.1f", latency.jitterOrNeg()));
+                lossValue.setText(String.format(Locale.US, "%.0f", latency.lossPercent()));
+            });
 
-            post(session, () -> status.setText("Mengukur download…"));
+            post(session, () -> {
+                heroLabel.setText("DOWNLOAD");
+                heroUnit.setText("Mbps");
+            });
             double down = download(session, base);
 
-            post(session, () -> status.setText("Mengukur upload…"));
+            post(session, () -> {
+                heroLabel.setText("UPLOAD");
+                heroUnit.setText("Mbps");
+            });
             double up = upload(session, base);
 
-            final String summary = String.format(Locale.US,
-                    "Latensi rata-rata: %s\nJitter: %s\nPacket loss TCP: %.0f%%\n"
-                            + "Download: %.1f Mbps\nUpload: %.1f Mbps",
-                    ms(latency.avg()), ms(latency.jitterOrNeg()), latency.lossPercent(), down, up);
-            post(session, () -> resultView.setText(summary));
+            post(session, () -> {
+                heroValue.setText(String.format(Locale.US, "%.1f", down));
+                heroLabel.setText("DOWNLOAD");
+                heroUnit.setText("Mbps download");
+                uploadValue.setText(String.format(Locale.US, "%.1f", up));
+            });
         });
     }
 
@@ -90,38 +160,50 @@ final class SpeedScreen extends ToolScreen {
         return "Uji selesai.";
     }
 
+    /**
+     * Download dipecah per DOWNLOAD_PART dan diulang sampai waktu uji habis.
+     * Kode HTTP error ditampilkan agar penyebab kegagalan jelas.
+     */
     private double download(Session session, String base) throws IOException {
-        URL url = new URL(base + "/__down?bytes=" + (200L * 1024 * 1024));
-        HttpURLConnection conn = (HttpURLConnection) url.openConnection();
-        conn.setConnectTimeout(8000);
-        conn.setReadTimeout(8000);
-        session.stopHook = conn::disconnect;
-
         byte[] buffer = new byte[CHUNK];
         long total = 0;
         long start = System.nanoTime();
+        long deadline = start + PHASE_MS * 1_000_000L;
         long lastUi = start;
-        try (InputStream in = conn.getInputStream()) {
-            while (session.active) {
-                long now = System.nanoTime();
-                if (now - start >= PHASE_MS * 1_000_000L) {
-                    break;
+
+        while (session.active && System.nanoTime() < deadline) {
+            URL url = new URL(base + "/__down?bytes=" + DOWNLOAD_PART);
+            HttpURLConnection conn = (HttpURLConnection) url.openConnection();
+            conn.setConnectTimeout(8000);
+            conn.setReadTimeout(8000);
+            session.stopHook = conn::disconnect;
+            try {
+                int code = conn.getResponseCode();
+                if (code >= 400) {
+                    throw new IOException("Server menolak uji download, HTTP " + code);
                 }
-                int n = in.read(buffer);
-                if (n < 0) {
-                    break;
+                try (InputStream in = conn.getInputStream()) {
+                    while (session.active) {
+                        long now = System.nanoTime();
+                        if (now >= deadline) {
+                            break;
+                        }
+                        int n = in.read(buffer);
+                        if (n < 0) {
+                            break;
+                        }
+                        total += n;
+                        if (now - lastUi >= UI_INTERVAL_NS) {
+                            lastUi = now;
+                            final double live = mbps(total, now - start);
+                            post(session, () -> heroValue.setText(String.format(Locale.US, "%.1f", live)));
+                        }
+                    }
                 }
-                total += n;
-                if (now - lastUi >= UI_INTERVAL_NS) {
-                    lastUi = now;
-                    final double mbps = mbps(total, now - start);
-                    post(session, () -> status.setText(String.format(Locale.US,
-                            "Download: %.1f Mbps", mbps)));
-                }
+            } finally {
+                session.stopHook = null;
+                conn.disconnect();
             }
-        } finally {
-            session.stopHook = null;
-            conn.disconnect();
         }
         return mbps(total, System.nanoTime() - start);
     }
@@ -153,9 +235,8 @@ final class SpeedScreen extends ToolScreen {
                 total += chunk.length;
                 if (now - lastUi >= UI_INTERVAL_NS) {
                     lastUi = now;
-                    final double mbps = mbps(total, now - start);
-                    post(session, () -> status.setText(String.format(Locale.US,
-                            "Upload: %.1f Mbps", mbps)));
+                    final double live = mbps(total, now - start);
+                    post(session, () -> heroValue.setText(String.format(Locale.US, "%.1f", live)));
                 }
             }
         }

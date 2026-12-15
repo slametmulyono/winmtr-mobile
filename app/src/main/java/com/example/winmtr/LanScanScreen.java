@@ -4,6 +4,7 @@ import android.content.Context;
 import android.graphics.Color;
 import android.net.DhcpInfo;
 import android.net.wifi.WifiManager;
+import android.view.ViewGroup;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
@@ -37,6 +38,8 @@ final class LanScanScreen extends ToolScreen {
 
     private TextView netInfo;
     private LinearLayout table;
+    private String gatewayIp = "";
+    private String selfIp = "";
 
     LanScanScreen(MainActivity activity) {
         super(activity);
@@ -44,17 +47,52 @@ final class LanScanScreen extends ToolScreen {
 
     @Override
     protected String title() {
-        return "Pindai LAN";
+        return "Perangkat";
     }
 
     @Override
     protected void build() {
-        netInfo = text("Tekan Mulai untuk memindai subnet Wi-Fi (/24).", 13, Color.DKGRAY);
-        content.addView(netInfo);
-        addStartStop("Mulai", this::start, "Pemindaian dihentikan.");
+        LinearLayout info = card();
+        netInfo = text("Tekan Mulai untuk memindai subnet Wi-Fi (/24).", 14, MUTED);
+        info.addView(netInfo);
+        addStartStop("Mulai pindai", this::start, "Pemindaian dihentikan.");
         table = table();
-        content.addView(table);
-        renderTable(table, HEADER, new ArrayList<String[]>());
+        card().addView(table);
+        renderDevices(new ArrayList<String[]>());
+    }
+
+    /** Daftar perangkat sebagai baris kartu, dengan label Gateway dan Saya. */
+    private void renderDevices(List<String[]> devices) {
+        table.removeAllViews();
+        if (devices.isEmpty()) {
+            table.addView(text("Belum ada perangkat ditemukan.", 14, MUTED));
+            return;
+        }
+        for (String[] d : devices) {
+            LinearLayout r = row();
+            r.setPadding(0, dp(8), 0, dp(8));
+            LinearLayout names = new LinearLayout(activity);
+            names.setOrientation(LinearLayout.VERTICAL);
+            TextView name = text(d[1].equals("-") ? "Perangkat" : d[1], 15, TEXT);
+            name.setTypeface(null, android.graphics.Typeface.BOLD);
+            names.addView(name);
+            names.addView(text(d[0] + (d[2].equals("-") ? "" : " · " + d[2]), 12, MUTED));
+            r.addView(names, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+            if (d[0].equals(gatewayIp)) {
+                r.addView(tag("Gateway", PRIMARY, Color.rgb(226, 236, 255)));
+            } else if (d[0].equals(selfIp)) {
+                r.addView(tag("Saya", GOOD, Color.rgb(222, 245, 232)));
+            }
+            table.addView(r);
+        }
+    }
+
+    private TextView tag(String label, int textColor, int background) {
+        TextView t = text(label, 12, textColor);
+        t.setTypeface(null, android.graphics.Typeface.BOLD);
+        t.setPadding(dp(10), dp(4), dp(10), dp(4));
+        t.setBackground(rounded(background, 12));
+        return t;
     }
 
     private void start() {
@@ -69,9 +107,11 @@ final class LanScanScreen extends ToolScreen {
         final int self = own[3] & 0xFF;
         final Map<String, String> arp = readArp();
 
+        selfIp = NetProbe.formatIp(dhcp.ipAddress);
+        gatewayIp = dhcp.gateway == 0 ? "" : NetProbe.formatIp(dhcp.gateway);
         netInfo.setText(String.format("Subnet: %d.%d.%d.0/24 · Anda: %s",
-                prefix[0] & 0xFF, prefix[1] & 0xFF, prefix[2] & 0xFF, NetProbe.formatIp(dhcp.ipAddress)));
-        renderTable(table, HEADER, new ArrayList<String[]>());
+                prefix[0] & 0xFF, prefix[1] & 0xFF, prefix[2] & 0xFF, selfIp));
+        renderDevices(new ArrayList<String[]>());
         status.setText("Memindai…");
 
         startSession("lan-scan", session -> {
@@ -111,7 +151,7 @@ final class LanScanScreen extends ToolScreen {
             List<String[]> rows = new ArrayList<>(found);
             Collections.sort(rows, (a, b) -> Integer.compare(lastOctet(a[0]), lastOctet(b[0])));
             post(session, () -> {
-                renderTable(table, HEADER, rows);
+                renderDevices(rows);
                 status.setText("Ditemukan " + rows.size() + " perangkat.");
             });
         });

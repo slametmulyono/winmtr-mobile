@@ -1,9 +1,9 @@
 package com.example.winmtr;
 
 import android.app.Activity;
-import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
+import android.graphics.drawable.GradientDrawable;
 import android.os.Build;
 import android.os.Bundle;
 import android.view.Gravity;
@@ -12,26 +12,44 @@ import android.view.ViewGroup;
 import android.widget.Button;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
-import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
-/** Menu utama. Setiap tool dibuka sebagai layar di dalam container ini. */
+/**
+ * Kerangka aplikasi: navigasi bawah dengan lima tab (Speed, Sinyal, Scan, Perangkat,
+ * Alat). Tool lanjutan dibuka dari tab Alat sebagai layar anak dengan tombol kembali.
+ */
 public class MainActivity extends Activity {
     private static final int REQUEST_TOOL_PERMISSIONS = 42;
     private static final int REQUEST_NOTIFICATIONS = 43;
+    private static final String[] TAB_NAMES = {"Speed", "Sinyal", "Scan", "Perangkat", "Alat"};
 
-    private FrameLayout container;
-    private LinearLayout updateBanner;
-    private ToolScreen activeTool;
+    private FrameLayout body;
+    private LinearLayout nav;
+    private final TextView[] navItems = new TextView[TAB_NAMES.length];
+    private final ToolScreen[] tabs = new ToolScreen[TAB_NAMES.length];
+    private int currentTab = -1;
+    private ToolScreen subScreen;
+    private LinearLayout bannerContainer;
     private ToolScreen pendingPermissionTool;
 
     @Override
     public void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-        container = new FrameLayout(this);
-        setContentView(container);
-        showHome();
+
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setBackgroundColor(ToolScreen.BG);
+
+        body = new FrameLayout(this);
+        root.addView(body, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
+
+        nav = buildNav();
+        root.addView(nav, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        setContentView(root);
+
+        selectTab(0);
 
         if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(
                 android.Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
@@ -43,99 +61,128 @@ public class MainActivity extends Activity {
         }
     }
 
-    /** Mengecek rilis baru di latar belakang; hasilnya menampilkan banner dan notifikasi. */
-    void checkForUpdates(boolean manual) {
-        new Thread(() -> {
-            try {
-                UpdateChecker.Release latest = UpdateChecker.fetchLatest();
-                UpdateChecker.saveResult(this, latest);
-                boolean newer = UpdateChecker.isNewer(latest.version, UpdateChecker.installedVersion(this));
-                runOnUiThread(() -> {
-                    refreshBanner();
-                    if (newer) {
-                        if (!manual) {
-                            UpdateChecker.notifyUpdate(this, latest);
-                        }
-                    } else if (manual) {
-                        Toast.makeText(this, "Sudah versi terbaru.", Toast.LENGTH_SHORT).show();
-                    }
-                    if (manual && newer) {
-                        Toast.makeText(this, "Versi baru tersedia: " + latest.version,
-                                Toast.LENGTH_SHORT).show();
-                    }
-                });
-            } catch (Exception e) {
-                if (manual) {
-                    runOnUiThread(() -> Toast.makeText(this,
-                            "Gagal memeriksa pembaruan: " + NetProbe.messageFor(e),
-                            Toast.LENGTH_LONG).show());
-                }
-            }
-        }, "update-check").start();
-    }
-
-    /** Menampilkan atau menyembunyikan banner sesuai hasil pengecekan terakhir. */
-    private void refreshBanner() {
-        if (updateBanner == null) {
-            return;
-        }
-        updateBanner.removeAllViews();
-        UpdateChecker.Release pending = UpdateChecker.pendingUpdate(this);
-        if (pending == null) {
-            updateBanner.setVisibility(View.GONE);
-            return;
-        }
-        updateBanner.setVisibility(View.VISIBLE);
-        TextView text = new TextView(this);
-        text.setText("Pembaruan tersedia: " + pending.version
-                + " (aplikasi ini " + UpdateChecker.installedVersion(this) + ")");
-        text.setTextSize(14);
-        text.setTextColor(Color.rgb(20, 60, 20));
-        updateBanner.addView(text);
-        Button download = new Button(this);
-        download.setAllCaps(false);
-        download.setText("Unduh APK " + pending.version);
-        download.setOnClickListener(v -> startActivity(UpdateChecker.openUrlIntent(pending.apkUrl)));
-        updateBanner.addView(download);
-    }
-
     @Override
     protected void onDestroy() {
-        if (activeTool != null) {
-            activeTool.onHide();
-            activeTool = null;
+        if (subScreen != null) {
+            subScreen.onHide();
+            subScreen = null;
+        } else if (currentTab >= 0 && tabs[currentTab] != null) {
+            tabs[currentTab].onHide();
         }
         super.onDestroy();
     }
 
     @Override
     public void onBackPressed() {
-        if (activeTool != null) {
-            showHome();
+        if (subScreen != null) {
+            closeSubScreen();
         } else {
             super.onBackPressed();
         }
     }
 
-    private void showHome() {
-        if (activeTool != null) {
-            activeTool.onHide();
-            activeTool = null;
+    // ---- Navigasi ----------------------------------------------------------
+
+    private LinearLayout buildNav() {
+        LinearLayout bar = new LinearLayout(this);
+        bar.setOrientation(LinearLayout.HORIZONTAL);
+        bar.setBackgroundColor(Color.WHITE);
+        bar.setElevation(dp(6));
+        bar.setPadding(dp(6), dp(8), dp(6), dp(10));
+        for (int i = 0; i < TAB_NAMES.length; i++) {
+            final int index = i;
+            TextView item = new TextView(this);
+            item.setText(TAB_NAMES[i]);
+            item.setGravity(Gravity.CENTER);
+            item.setTextSize(13);
+            item.setPadding(dp(4), dp(8), dp(4), dp(8));
+            item.setOnClickListener(v -> selectTab(index));
+            navItems[i] = item;
+            bar.addView(item, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
         }
-        container.removeAllViews();
-        container.addView(buildHome());
+        return bar;
     }
 
-    void openTool(ToolScreen tool) {
-        if (activeTool != null) {
-            activeTool.onHide();
+    private void updateNav() {
+        for (int i = 0; i < navItems.length; i++) {
+            boolean active = i == currentTab;
+            TextView item = navItems[i];
+            item.setTextColor(active ? ToolScreen.PRIMARY : ToolScreen.MUTED);
+            item.setTypeface(null, active ? android.graphics.Typeface.BOLD : android.graphics.Typeface.NORMAL);
+            if (active) {
+                GradientDrawable bg = new GradientDrawable();
+                bg.setColor(Color.rgb(226, 236, 255));
+                bg.setCornerRadius(dp(14));
+                item.setBackground(bg);
+            } else {
+                item.setBackground(null);
+            }
         }
-        activeTool = tool;
+    }
+
+    void selectTab(int index) {
+        if (subScreen != null) {
+            closeSubScreen();
+        }
+        if (currentTab >= 0 && tabs[currentTab] != null) {
+            tabs[currentTab].onHide();
+        }
+        currentTab = index;
+        if (tabs[index] == null) {
+            tabs[index] = createTab(index);
+            tabs[index].init();
+        }
+        body.removeAllViews();
+        body.addView(tabs[index].view());
+        tabs[index].onShow();
+        nav.setVisibility(View.VISIBLE);
+        updateNav();
+    }
+
+    private ToolScreen createTab(int index) {
+        switch (index) {
+            case 0:
+                return new SpeedScreen(this);
+            case 1:
+                return new SignalScreen(this);
+            case 2:
+                return new WifiScanScreen(this);
+            case 3:
+                return new LanScanScreen(this);
+            default:
+                return new ToolsScreen(this);
+        }
+    }
+
+    /** Membuka tool lanjutan di atas tab. Navigasi bawah disembunyikan sementara. */
+    void openSubScreen(ToolScreen tool) {
+        if (currentTab >= 0 && tabs[currentTab] != null) {
+            tabs[currentTab].onHide();
+        }
+        subScreen = tool;
+        tool.setSubScreen(true);
         tool.init();
-        container.removeAllViews();
-        container.addView(tool.view());
+        body.removeAllViews();
+        body.addView(tool.view());
+        nav.setVisibility(View.GONE);
         tool.onShow();
     }
+
+    void closeSubScreen() {
+        if (subScreen == null) {
+            return;
+        }
+        subScreen.onHide();
+        subScreen = null;
+        nav.setVisibility(View.VISIBLE);
+        body.removeAllViews();
+        if (currentTab >= 0) {
+            body.addView(tabs[currentTab].view());
+            tabs[currentTab].onShow();
+        }
+    }
+
+    // ---- Izin ---------------------------------------------------------------
 
     /** Dipanggil ToolScreen saat butuh izin runtime. Hasilnya dikirim ke tool tersebut. */
     void requestToolPermissions(ToolScreen tool, String[] permissions) {
@@ -160,63 +207,80 @@ public class MainActivity extends Activity {
         tool.onPermissionResult(granted);
     }
 
-    private View buildHome() {
-        ScrollView scroll = new ScrollView(this);
-        LinearLayout list = new LinearLayout(this);
-        list.setOrientation(LinearLayout.VERTICAL);
-        list.setPadding(dp(16), dp(16), dp(16), dp(16));
+    // ---- Pembaruan ----------------------------------------------------------
 
-        TextView title = new TextView(this);
-        title.setText("WinMTR Mobile");
-        title.setTextSize(26);
-        title.setTextColor(Color.rgb(28, 42, 58));
-        list.addView(title);
-
-        TextView subtitle = new TextView(this);
-        subtitle.setText("Alat uji jaringan untuk Android (tanpa root)");
-        subtitle.setTextSize(14);
-        subtitle.setPadding(0, dp(2), 0, dp(16));
-        list.addView(subtitle);
-
-        updateBanner = new LinearLayout(this);
-        updateBanner.setOrientation(LinearLayout.VERTICAL);
-        updateBanner.setBackgroundColor(Color.rgb(226, 244, 226));
-        updateBanner.setPadding(dp(12), dp(10), dp(12), dp(10));
-        LinearLayout.LayoutParams bannerParams = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        bannerParams.setMargins(0, 0, 0, dp(12));
-        list.addView(updateBanner, bannerParams);
+    /** Banner pembaruan ditampilkan di tab Alat. */
+    void setBannerContainer(LinearLayout container) {
+        bannerContainer = container;
         refreshBanner();
-
-        addMenu(list, "Traceroute (winmtr)", "Jalur TCP per hop, loss dan latensi",
-                () -> openTool(new TracerouteScreen(this)));
-        addMenu(list, "Ping & jitter", "Latensi, loss, dan jitter lewat TCP atau ICMP",
-                () -> openTool(new PingScreen(this)));
-        addMenu(list, "Wi-Fi & channel", "Sinyal, channel, dan hasil pindai Wi-Fi",
-                () -> openTool(new WifiScreen(this)));
-        addMenu(list, "Uji kecepatan", "Download, upload, latensi, dan jitter",
-                () -> openTool(new SpeedScreen(this)));
-        addMenu(list, "Pindai LAN", "Cari perangkat di subnet Wi-Fi",
-                () -> openTool(new LanScanScreen(this)));
-        addMenu(list, "Port scan", "Periksa port TCP terbuka pada satu host",
-                () -> openTool(new PortScanScreen(this)));
-        addMenu(list, "Cek pembaruan", "Periksa rilis APK terbaru di GitHub",
-                () -> checkForUpdates(true));
-
-        scroll.addView(list);
-        return scroll;
     }
 
-    private void addMenu(LinearLayout list, String title, String description, Runnable action) {
-        Button button = new Button(this);
-        button.setAllCaps(false);
-        button.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
-        button.setText(title + "\n" + description);
-        button.setOnClickListener(v -> action.run());
+    /** Mengecek rilis baru di latar belakang; hasilnya menampilkan banner dan notifikasi. */
+    void checkForUpdates(boolean manual) {
+        new Thread(() -> {
+            try {
+                UpdateChecker.Release latest = UpdateChecker.fetchLatest();
+                UpdateChecker.saveResult(this, latest);
+                boolean newer = UpdateChecker.isNewer(latest.version, UpdateChecker.installedVersion(this));
+                runOnUiThread(() -> {
+                    refreshBanner();
+                    if (newer && !manual) {
+                        UpdateChecker.notifyUpdate(this, latest);
+                    }
+                    if (newer) {
+                        Toast.makeText(this, "Versi baru tersedia: " + latest.version,
+                                Toast.LENGTH_SHORT).show();
+                    } else if (manual) {
+                        Toast.makeText(this, "Sudah versi terbaru.", Toast.LENGTH_SHORT).show();
+                    }
+                });
+            } catch (Exception e) {
+                if (manual) {
+                    runOnUiThread(() -> Toast.makeText(this,
+                            "Gagal memeriksa pembaruan: " + NetProbe.messageFor(e),
+                            Toast.LENGTH_LONG).show());
+                }
+            }
+        }, "update-check").start();
+    }
+
+    /** Menampilkan atau menyembunyikan banner sesuai hasil pengecekan terakhir. */
+    private void refreshBanner() {
+        if (bannerContainer == null) {
+            return;
+        }
+        bannerContainer.removeAllViews();
+        UpdateChecker.Release pending = UpdateChecker.pendingUpdate(this);
+        if (pending == null) {
+            bannerContainer.setVisibility(View.GONE);
+            return;
+        }
+        bannerContainer.setVisibility(View.VISIBLE);
+        TextView title = new TextView(this);
+        title.setText("Pembaruan tersedia: " + pending.version);
+        title.setTextSize(16);
+        title.setTypeface(null, android.graphics.Typeface.BOLD);
+        title.setTextColor(ToolScreen.TEXT);
+        bannerContainer.addView(title);
+        TextView detail = new TextView(this);
+        detail.setText("Aplikasi ini versi " + UpdateChecker.installedVersion(this) + ".");
+        detail.setTextSize(13);
+        detail.setTextColor(ToolScreen.MUTED);
+        bannerContainer.addView(detail);
+        Button download = new Button(this);
+        download.setAllCaps(false);
+        download.setText("Unduh APK " + pending.version);
+        download.setTextColor(Color.WHITE);
+        download.setTypeface(null, android.graphics.Typeface.BOLD);
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(ToolScreen.PRIMARY);
+        bg.setCornerRadius(dp(25));
+        download.setBackground(bg);
+        download.setOnClickListener(v -> startActivity(UpdateChecker.openUrlIntent(pending.apkUrl)));
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        params.setMargins(0, 0, 0, dp(10));
-        list.addView(button, params);
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(50));
+        params.setMargins(0, dp(10), 0, 0);
+        bannerContainer.addView(download, params);
     }
 
     private int dp(int value) {

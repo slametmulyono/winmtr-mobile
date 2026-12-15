@@ -97,6 +97,61 @@ final class NetProbe {
         }
     }
 
+    private static final Pattern ICMP_FROM = Pattern.compile("[Ff]rom\\s+([0-9]{1,3}(?:\\.[0-9]{1,3}){3})");
+
+    /** Hasil satu probe ICMP dengan TTL tertentu. address null jika tidak ada balasan. */
+    static final class IcmpHop {
+        final String address;
+        final boolean reached;
+        final double rttMs;
+        final String raw;
+
+        IcmpHop(String address, boolean reached, double rttMs, String raw) {
+            this.address = address;
+            this.reached = reached;
+            this.rttMs = rttMs;
+            this.raw = raw;
+        }
+    }
+
+    /**
+     * Probe ICMP dengan TTL: "ping -c 1 -t TTL host". Jika router di hop itu membalas
+     * Time Exceeded, toybox ping mencetak "From <ip>" yang kita ambil sebagai alamat hop.
+     * Jika tujuan membalas, baris berisi "time=". Format keluaran belum diverifikasi
+     * di perangkat, jadi output mentah juga dikembalikan untuk diperiksa.
+     */
+    static IcmpHop icmpTraceProbe(String host, int ttl) throws IOException, InterruptedException {
+        long start = System.nanoTime();
+        Process process = new ProcessBuilder("ping", "-c", "1", "-t", String.valueOf(ttl), "-W", "2", host)
+                .redirectErrorStream(true)
+                .start();
+        try {
+            StringBuilder output = new StringBuilder();
+            try (BufferedReader reader = new BufferedReader(new InputStreamReader(process.getInputStream()))) {
+                String line;
+                while ((line = reader.readLine()) != null) {
+                    output.append(line).append('\n');
+                }
+            }
+            process.waitFor();
+            String text = output.toString();
+            if (text.contains("Operation not permitted")) {
+                throw new IOException("ICMP tidak diizinkan di perangkat ini");
+            }
+            Matcher from = ICMP_FROM.matcher(text);
+            String address = from.find() ? from.group(1) : null;
+            boolean reached = text.contains("time=") && !text.contains("exceeded");
+            if (address == null && !reached) {
+                return new IcmpHop(null, false, -1, text);
+            }
+            Matcher time = ICMP_TIME.matcher(text);
+            double rtt = time.find() ? Double.parseDouble(time.group(1)) : elapsedMs(start);
+            return new IcmpHop(address, reached, rtt, text);
+        } finally {
+            process.destroy();
+        }
+    }
+
     /** Hasil satu probe TTL untuk traceroute. */
     static final class ProbeResult {
         final boolean responded;
