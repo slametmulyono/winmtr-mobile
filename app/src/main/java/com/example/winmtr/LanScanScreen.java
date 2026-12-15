@@ -12,6 +12,8 @@ import java.io.BufferedReader;
 import java.io.FileReader;
 import java.io.IOException;
 import java.net.ConnectException;
+import java.net.DatagramPacket;
+import java.net.DatagramSocket;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.Socket;
@@ -33,6 +35,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 final class LanScanScreen extends ToolScreen {
     private static final int[] PROBE_PORTS = {80, 443, 22, 445, 5555, 62078};
     private static final int PROBE_TIMEOUT_MS = 300;
+    private static final int NB_TIMEOUT_MS = 700;
     private static final int THREADS = 32;
     private static final String[] HEADER = {"IP", "Nama", "MAC"};
 
@@ -106,6 +109,8 @@ final class LanScanScreen extends ToolScreen {
         final byte[] prefix = {own[0], own[1], own[2]};
         final int self = own[3] & 0xFF;
         final Map<String, String> arp = readArp();
+        final String dnsServer = dhcp.dns1 == 0 ? null : NetProbe.formatIp(dhcp.dns1);
+        final String ownName = android.os.Build.MODEL;
 
         selfIp = NetProbe.formatIp(dhcp.ipAddress);
         gatewayIp = dhcp.gateway == 0 ? "" : NetProbe.formatIp(dhcp.gateway);
@@ -128,7 +133,7 @@ final class LanScanScreen extends ToolScreen {
                 final byte[] address = {prefix[0], prefix[1], prefix[2], (byte) x};
                 futures.add(pool.submit(() -> {
                     if (session.active) {
-                        String[] hit = probeHost(address, arp);
+                        String[] hit = probeHost(address, arp, dnsServer);
                         if (hit != null) {
                             found.add(hit);
                         }
@@ -149,6 +154,8 @@ final class LanScanScreen extends ToolScreen {
             }
 
             List<String[]> rows = new ArrayList<>(found);
+            // Perangkat sendiri tidak dipindai, jadi ditambahkan manual agar tag "Saya" muncul.
+            rows.add(new String[]{selfIpFinal(prefix, self), ownName, "-"});
             Collections.sort(rows, (a, b) -> Integer.compare(lastOctet(a[0]), lastOctet(b[0])));
             StringBuilder detailBuilder = new StringBuilder();
             for (String[] d : rows) {
@@ -165,8 +172,15 @@ final class LanScanScreen extends ToolScreen {
         });
     }
 
-    /** Mengembalikan {ip, nama, mac} jika host merespons, atau null. */
-    private static String[] probeHost(byte[] address, Map<String, String> arp) {
+    private static String selfIpFinal(byte[] prefix, int self) {
+        return (prefix[0] & 0xFF) + "." + (prefix[1] & 0xFF) + "." + (prefix[2] & 0xFF) + "." + self;
+    }
+
+    /**
+     * Mengembalikan {ip, nama, mac} jika host merespons, atau null.
+     * Nama dicari dari PTR di DNS router, lalu dari NetBIOS (PC Windows).
+     */
+    private static String[] probeHost(byte[] address, Map<String, String> arp, String dnsServer) {
         try {
             InetAddress host = InetAddress.getByAddress(address);
             boolean alive = false;
@@ -180,13 +194,77 @@ final class LanScanScreen extends ToolScreen {
                 return null;
             }
             String ip = host.getHostAddress();
-            String name = host.getCanonicalHostName();
-            if (name == null || name.equals(ip)) {
+            String name = null;
+            if (dnsServer != null) {
+                DnsScreen.DnsAnswer ptr = DnsScreen.query(dnsServer, DnsScreen.reverse(ip) + ".in-addr.arpa", 12);
+                if (ptr.error == null && !ptr.names.isEmpty()) {
+                    name = ptr.names.get(0);
+                }
+            }
+            if (name == null) {
+                name = netbiosName(ip);
+            }
+            if (name == null) {
                 name = "-";
             }
             String mac = arp.containsKey(ip) ? arp.get(ip) : "-";
             return new String[]{ip, name, mac};
         } catch (IOException e) {
+            return null;
+        }
+    }
+
+    /** Nama NetBIOS (NBSTAT) dari PC Windows atau perangkat Samba. Null jika tidak menjawab. */
+    static String netbiosName(String ip) {
+        try (DatagramSocket socket = new DatagramSocket()) {
+            socket.setSoTimeout(NB_TIMEOUT_MS);
+            byte[] q = new byte[50];
+            q[0] = 0x13;
+            q[1] = 0x37;
+            q[5] = 0x01; // QDCOUNT = 1
+            int p = 12;
+            q[p++] = 0x20; // panjang label terenkode = 32
+            byte[] raw = new byte[16];
+            raw[0] = '*'; // nama wildcard
+            for (byte rb : raw) {
+                q[p++] = (byte) ('A' + ((rb >> 4) & 0x0F));
+                q[p++] = (byte) ('A' + (rb & 0x0F));
+            }
+            q[p++] = 0x00; // akhir nama
+            q[p++] = 0x00; // TYPE = 0x0021 (NBSTAT)
+            q[p++] = 0x21;
+            q[p++] = 0x00; // CLASS = IN (0x0001)
+            q[p] = 0x01;   // p = 49, panjang paket 50
+            socket.send(new DatagramPacket(q, q.length, InetAddress.getByName(ip), 137));
+
+            byte[] buf = new byte[1024];
+            DatagramPacket reply = new DatagramPacket(buf, buf.length);
+            socket.receive(reply);
+            int len = reply.getLength();
+            int[] next = new int[1];
+            DnsScreen.readName(buf, 12, next);
+            int pos = next[0] + 4; // melewati pertanyaan
+            DnsScreen.readName(buf, pos, next);
+            pos = next[0] + 10; // melewati nama, type, class, ttl, rdlength
+            if (pos >= len) {
+                return null;
+            }
+            int count = buf[pos] & 0xFF;
+            for (int i = 0; i < count; i++) {
+                int off = pos + 1 + 18 * i;
+                if (off + 18 > len) {
+                    break;
+                }
+                int suffix = buf[off + 15] & 0xFF;
+                if (suffix == 0x00) { // nama workstation unik
+                    String name = new String(buf, off, 15, java.nio.charset.StandardCharsets.US_ASCII).trim();
+                    if (!name.isEmpty()) {
+                        return name;
+                    }
+                }
+            }
+            return null;
+        } catch (IOException | RuntimeException e) {
             return null;
         }
     }
