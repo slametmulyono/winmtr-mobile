@@ -1,0 +1,70 @@
+name: Release APK
+
+# Berjalan hanya saat tag versi didorong, misalnya: git tag v1.2.0 && git push origin v1.2.0
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Pastikan versi di build.gradle sama dengan tag
+        run: |
+          TAG_VERSION="${GITHUB_REF_NAME#v}"
+          APP_VERSION=$(sed -n 's/.*versionName "\(.*\)".*/\1/p' app/build.gradle)
+          if [ "$TAG_VERSION" != "$APP_VERSION" ]; then
+            echo "Tag ${GITHUB_REF_NAME} tidak cocok dengan versionName ${APP_VERSION} di app/build.gradle"
+            exit 1
+          fi
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
+
+      - name: Install Android SDK packages
+        run: sdkmanager "platforms;android-35" "build-tools;35.0.0"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.9"
+
+      - name: Decode release keystore
+        env:
+          KEYSTORE_B64: ${{ secrets.WINMTR_KEYSTORE_B64 }}
+        run: |
+          echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/release.keystore"
+
+      - name: Build signed release APK
+        env:
+          WINMTR_KEYSTORE: ${{ runner.temp }}/release.keystore
+          WINMTR_STORE_PASSWORD: ${{ secrets.WINMTR_STORE_PASSWORD }}
+          WINMTR_KEY_PASSWORD: ${{ secrets.WINMTR_KEY_PASSWORD }}
+          WINMTR_KEY_ALIAS: ${{ secrets.WINMTR_KEY_ALIAS }}
+        run: gradle --no-daemon assembleRelease
+
+      - name: Rename APK
+        run: cp app/build/outputs/apk/release/app-release.apk "winmtr-mobile-${GITHUB_REF_NAME}.apk"
+
+      - name: Buat GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" "winmtr-mobile-${GITHUB_REF_NAME}.apk" \
+            --title "WinMTR Mobile ${GITHUB_REF_NAME}" \
+            --generate-notes
