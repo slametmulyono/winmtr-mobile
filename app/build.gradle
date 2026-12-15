@@ -2,6 +2,10 @@ plugins {
     id "com.android.application"
 }
 
+// Keystore rilis dibaca dari variabel lingkungan (di CI dari GitHub Secrets).
+// Tanpa variabel itu, build release memakai kunci debug (hanya untuk uji lokal).
+def releaseKeystore = System.getenv("WINMTR_KEYSTORE")
+
 android {
     namespace "com.example.winmtr"
     compileSdk 35
@@ -9,8 +13,25 @@ android {
     defaultConfig {
         applicationId "com.example.winmtr"
         minSdk 23
-        targetSdk 28
-        versionCode 1
-        versionName "1.0"
+        targetSdk 34
+        versionCode 2
+        versionName "1.1.0"
+    }
+
+    signingConfigs {
+        release {
+            if (releaseKeystore) {
+                storeFile file(releaseKeystore)
+                storePassword System.getenv("WINMTR_STORE_PASSWORD")
+                keyAlias System.getenv("WINMTR_KEY_ALIAS")
+                keyPassword System.getenv("WINMTR_KEY_PASSWORD")
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            signingConfig releaseKeystore ? signingConfigs.release : signingConfigs.debug
+        }
     }
 }

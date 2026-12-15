@@ -1,8 +1,21 @@
 # WinMTR Mobile
 
-Aplikasi Android untuk pemantauan rute TCP berulang ke host IPv4 melalui port
-443. Tabel menampilkan TTL, persentase probe tanpa respons, jumlah probe,
-latensi terakhir, dan rata-rata latensi.
+Aplikasi Android tanpa root untuk menguji jaringan. Menu utama berisi:
+
+- **Traceroute (winmtr)**: pemantauan rute TCP berulang per hop (TTL), dengan
+  loss, latensi terakhir, dan rata-rata.
+- **Ping & jitter**: latensi, loss, min/rata/maks, dan jitter (RFC 3550) lewat
+  TCP connect ke port pilihan, atau ICMP lewat binary `ping` sistem.
+- **Wi-Fi & channel**: SSID, BSSID, sinyal, kecepatan link, band, channel, dan
+  hasil pindai dengan saran channel 2.4 GHz (1/6/11).
+- **Uji kecepatan**: latensi, jitter, download, dan upload lewat HTTPS. Server
+  default `https://speed.cloudflare.com` pihak ketiga; bisa diganti.
+- **Pindai LAN**: cari perangkat di subnet /24 Wi-Fi lewat probe TCP, dengan
+  nama host dan MAC bila tersedia dari tabel ARP.
+- **Port scan**: pindai 22 port umum atau rentang 1–1024 pada satu host.
+
+Izin yang dipakai: internet, status jaringan dan Wi-Fi, dan lokasi (wajib di
+Android untuk membaca SSID dan hasil pindai Wi-Fi).
 
 ## Batasan Android tanpa root
 
