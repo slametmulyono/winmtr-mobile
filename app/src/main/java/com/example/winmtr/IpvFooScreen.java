@@ -3,23 +3,25 @@ package com.example.winmtr;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.text.InputType;
+import android.view.View;
 import android.view.ViewGroup;
 import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
-import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.HttpURLConnection;
+import java.net.InetAddress;
 import java.net.URL;
-import java.net.URLEncoder;
+import java.net.UnknownHostException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
@@ -29,25 +31,26 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * IPvFoo versi aplikasi: untuk satu halaman, tampilkan domain yang dipanggil (dari HTML awalnya)
- * beserta IPv4 (merah), IPv6 (hijau), ASN, dan negara. Lookup lewat HTTPS (DNS-over-HTTPS dan
- * ipwho.is), bukan UDP 53, supaya tetap jalan di jaringan seluler.
+ * IPvFoo versi aplikasi: untuk satu halaman, tampilkan tabel domain yang dipanggil (dari HTML awalnya)
+ * dengan kolom Domain, IP, dan ASN. IPv4 merah, IPv6 hijau. Alamat diambil lewat DNS sistem,
+ * yaitu DNS jaringan yang sedang dipakai, dan info ASN lewat ipwho.is.
  */
 final class IpvFooScreen extends ToolScreen {
     private static final String DEFAULT_URL = "https://www.google.com";
     private static final int MAX_HOSTS = 40;
     private static final int MAX_BYTES = 512 * 1024;
     private static final int TIMEOUT_MS = 8000;
-    private static final int TYPE_A = 1;
-    private static final int TYPE_AAAA = 28;
-    private static final int IPV4_COLOR = Color.rgb(192, 32, 32);
-    private static final int IPV6_COLOR = Color.rgb(28, 140, 60);
+    private static final long LOOKUP_GAP_MS = 350L;
+    private static final int IPV4_COLOR = Color.rgb(140, 20, 20);
+    private static final int IPV6_COLOR = Color.rgb(28, 120, 60);
+    private static final int LINE_COLOR = Color.rgb(200, 205, 215);
+    /** Grup 1: "https:" / "http:" / kosong (protokol-relatif). Grup 2: nama host. */
     private static final Pattern HOST_ATTR = Pattern.compile(
-            "(?:src|href|srcset|data-src)\\s*=\\s*[\"']\\s*(?:https?:)?//([^/\"'\\s:,?#]+)",
+            "(?:src|href|srcset|data-src)\\s*=\\s*[\"']\\s*((?:https?:)?)//([^/\"'\\s:,?#]+)",
             Pattern.CASE_INSENSITIVE);
 
     private EditText urlInput;
-    private LinearLayout results;
+    private LinearLayout table;
     /** Hanya diakses dari thread kerja, jadi tidak perlu sinkronisasi. */
     private final Map<String, String> asnCache = new HashMap<>();
 
@@ -69,9 +72,12 @@ final class IpvFooScreen extends ToolScreen {
         urlInput = input("Alamat halaman (https://)", DEFAULT_URL,
                 InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
         addStartStop("Periksa", this::start, "Pemeriksaan dihentikan.");
-        results = new LinearLayout(activity);
-        results.setOrientation(LinearLayout.VERTICAL);
-        content.addView(results);
+        table = new LinearLayout(activity);
+        table.setOrientation(LinearLayout.VERTICAL);
+        table.setBackground(rounded(CARD, 16));
+        table.setElevation(dp(1));
+        content.addView(table, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
     }
 
     private void start() {
@@ -80,43 +86,60 @@ final class IpvFooScreen extends ToolScreen {
             raw = "https://" + raw;
         }
         final String pageUrl = raw;
-        results.removeAllViews();
+        table.removeAllViews();
+        LinearLayout header = row();
+        header.setPadding(dp(8), dp(6), dp(8), dp(6));
+        header.addView(cell("Domain", 12, MUTED, 2.4f, true, false));
+        header.addView(cell("IP", 12, MUTED, 1.7f, true, false));
+        header.addView(cell("ASN", 12, MUTED, 2.0f, true, false));
+        table.addView(header);
         status.setText("Membaca halaman…");
 
         startSession("ipvfoo", session -> {
             String pageHost = new URL(pageUrl).getHost().toLowerCase(Locale.US);
+            boolean pageHttps = pageUrl.startsWith("https://");
             String html = fetchHtml(pageUrl);
 
-            Set<String> hosts = new LinkedHashSet<>();
-            hosts.add(pageHost);
+            // Host -> apakah dipanggil lewat HTTPS.
+            Map<String, Boolean> hosts = new LinkedHashMap<>();
+            hosts.put(pageHost, pageHttps);
             Matcher m = HOST_ATTR.matcher(html);
             while (m.find() && hosts.size() < MAX_HOSTS) {
-                hosts.add(m.group(1).toLowerCase(Locale.US));
+                String scheme = m.group(1).toLowerCase(Locale.US);
+                boolean secure = scheme.equals("https:") || (scheme.isEmpty() && pageHttps);
+                String host = m.group(2).toLowerCase(Locale.US);
+                hosts.put(host, hosts.containsKey(host) ? (hosts.get(host) || secure) : secure);
             }
             post(session, () -> status.setText("Memeriksa " + hosts.size() + " domain…"));
 
             List<String> details = new ArrayList<>();
             int ipCount = 0;
-            for (String host : hosts) {
+            for (Map.Entry<String, Boolean> entry : hosts.entrySet()) {
                 if (!session.active) {
                     break;
                 }
+                String host = entry.getKey();
+                boolean secure = entry.getValue();
+                boolean isPage = host.equals(pageHost);
                 List<String> ips = resolveAll(host);
-                List<String[]> rows = new ArrayList<>();
+                if (ips.isEmpty()) {
+                    details.add(host + "  (tidak ada alamat)");
+                    final String h = host;
+                    post(session, () -> addRow(h, "-", "", secure, isPage));
+                    continue;
+                }
                 for (String ip : ips) {
                     if (!session.active) {
                         break;
                     }
-                    rows.add(new String[]{ip, lookupAsn(ip)});
-                    details.add(host + "  " + ip + "  " + rows.get(rows.size() - 1)[1]);
+                    String asn = lookupAsn(ip);
+                    details.add(host + "  " + ip + "  " + asn);
+                    ipCount++;
+                    final String h = host;
+                    final String addr = ip;
+                    final String info = asn;
+                    post(session, () -> addRow(h, addr, info, secure, isPage));
                 }
-                if (ips.isEmpty()) {
-                    details.add(host + "  (tidak ada alamat)");
-                }
-                ipCount += ips.size();
-                final String h = host;
-                final boolean isPage = host.equals(pageHost);
-                post(session, () -> addHostCard(h, rows, isPage));
             }
 
             final int total = ipCount;
@@ -129,71 +152,56 @@ final class IpvFooScreen extends ToolScreen {
         });
     }
 
-    /** Kartu satu domain: nama domain, lalu tiap IP dengan warna sesuai versinya. */
-    private void addHostCard(String host, List<String[]> rows, boolean isPage) {
-        LinearLayout c = new LinearLayout(activity);
-        c.setOrientation(LinearLayout.VERTICAL);
-        c.setBackground(rounded(CARD, 16));
-        c.setPadding(dp(14), dp(10), dp(14), dp(10));
-        c.setElevation(dp(1));
-        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        params.setMargins(0, 0, 0, dp(10));
-        results.addView(c, params);
-
-        TextView name = text(host + (isPage ? "  (halaman)" : ""), 15, TEXT);
-        name.setTypeface(null, Typeface.BOLD);
-        c.addView(name);
-
-        if (rows.isEmpty()) {
-            c.addView(text("Tidak ada alamat (DNS tidak menjawab)", 12, MUTED));
-            return;
+    /** Satu baris tabel: Domain (dengan gembok jika HTTPS), IP berwarna sesuai versi, dan ASN. */
+    private void addRow(String host, String ip, String asn, boolean secure, boolean isPage) {
+        if (table.getChildCount() > 1) {
+            View divider = new View(activity);
+            divider.setBackgroundColor(LINE_COLOR);
+            table.addView(divider, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1)));
         }
-        for (String[] r : rows) {
-            boolean v6 = r[0].contains(":");
-            TextView ip = text(r[0], 14, v6 ? IPV6_COLOR : IPV4_COLOR);
-            ip.setTypeface(null, Typeface.BOLD);
-            c.addView(ip);
-            c.addView(text(r[1], 12, MUTED));
-        }
+        LinearLayout r = row();
+        r.setPadding(dp(8), dp(4), dp(8), dp(4));
+
+        String domain = (secure ? "🔒 " : "") + host;
+        r.addView(cell(domain, 13, TEXT, 2.4f, isPage, false));
+
+        boolean v6 = ip.contains(":");
+        int color = ip.equals("-") ? MUTED : (v6 ? IPV6_COLOR : IPV4_COLOR);
+        r.addView(cell(ip, 12, color, 1.7f, true, true));
+
+        r.addView(cell(asn, 11, MUTED, 2.0f, false, false));
+        table.addView(r);
     }
 
-    /** Alamat A dan AAAA untuk satu nama lewat DNS-over-HTTPS Cloudflare. */
+    private TextView cell(String value, float sp, int color, float weight, boolean bold, boolean mono) {
+        TextView t = new TextView(activity);
+        t.setText(value);
+        t.setTextSize(sp);
+        t.setTextColor(color);
+        if (bold) {
+            t.setTypeface(mono ? Typeface.MONOSPACE : Typeface.DEFAULT, Typeface.BOLD);
+        } else if (mono) {
+            t.setTypeface(Typeface.MONOSPACE);
+        }
+        t.setPadding(dp(4), dp(4), dp(4), dp(4));
+        t.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, weight));
+        return t;
+    }
+
+    /** Alamat IPv4 dan IPv6 lewat DNS sistem, yaitu DNS dari jaringan yang sedang dipakai (Wi-Fi atau seluler). */
     private static List<String> resolveAll(String host) {
         List<String> ips = new ArrayList<>();
-        dohAnswers(host, TYPE_A, ips);
-        dohAnswers(host, TYPE_AAAA, ips);
-        return ips;
-    }
-
-    private static void dohAnswers(String host, int type, List<String> out) {
-        HttpURLConnection conn = null;
         try {
-            String url = "https://cloudflare-dns.com/dns-query?name="
-                    + URLEncoder.encode(host, "UTF-8") + "&type=" + type;
-            conn = (HttpURLConnection) new URL(url).openConnection();
-            conn.setRequestProperty("Accept", "application/dns-json");
-            conn.setConnectTimeout(TIMEOUT_MS);
-            conn.setReadTimeout(TIMEOUT_MS);
-            JSONObject d = new JSONObject(readAll(conn.getInputStream()));
-            JSONArray answers = d.optJSONArray("Answer");
-            if (answers == null) {
-                return;
-            }
-            for (int i = 0; i < answers.length(); i++) {
-                JSONObject a = answers.getJSONObject(i);
-                String ip = a.optString("data", "");
-                if (a.optInt("type") == type && !ip.isEmpty() && !out.contains(ip)) {
-                    out.add(ip);
+            for (InetAddress address : InetAddress.getAllByName(host)) {
+                String ip = address.getHostAddress();
+                if (!ips.contains(ip)) {
+                    ips.add(ip);
                 }
             }
-        } catch (IOException | RuntimeException | JSONException ignored) {
-            // Domain yang gagal di-resolve tampil tanpa alamat.
-        } finally {
-            if (conn != null) {
-                conn.disconnect();
-            }
+        } catch (UnknownHostException ignored) {
+            // Domain tidak bisa di-resolve dari jaringan ini.
         }
+        return ips;
     }
 
     /** Ringkasan "AS15169 · Google LLC · US" dari ipwho.is. Hasil disimpan per IP. */
@@ -204,6 +212,7 @@ final class IpvFooScreen extends ToolScreen {
         String result = "ASN tidak diketahui";
         HttpURLConnection conn = null;
         try {
+            Thread.sleep(LOOKUP_GAP_MS);
             conn = (HttpURLConnection) new URL("https://ipwho.is/" + ip).openConnection();
             conn.setConnectTimeout(TIMEOUT_MS);
             conn.setReadTimeout(TIMEOUT_MS);
@@ -226,8 +235,10 @@ final class IpvFooScreen extends ToolScreen {
                     result = DnsScreen.joinWith(" · ", parts);
                 }
             }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
         } catch (IOException | RuntimeException | JSONException ignored) {
-            // Info ASN bersifat opsional.
+            result = "ASN gagal diambil";
         } finally {
             if (conn != null) {
                 conn.disconnect();
