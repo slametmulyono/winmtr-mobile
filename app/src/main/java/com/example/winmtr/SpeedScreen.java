@@ -152,31 +152,10 @@ final class SpeedScreen extends ToolScreen {
             URI uri = URI.create(base);
             Inet4Address ip = NetProbe.resolveIpv4(uri.getHost());
 
-            // Info ISP dan server edge dari header respons (cf-meta-*).
+            // IP publik dan edge dari Cloudflare; ISP dari layanan HTTPS (DNS seluler sering diblokir).
             final Meta meta = fetchMeta(base);
-            if (meta.asn.equals("-") && !meta.ip.equals("-")) {
-                // Header tidak menyertakan ASN: cari dari IP publik lewat Team Cymru.
-                DnsScreen.DnsAnswer origin = DnsScreen.query("1.1.1.1",
-                        DnsScreen.reverse(meta.ip) + ".origin.asn.cymru.com", 16);
-                if (origin.error == null && !origin.texts.isEmpty()) {
-                    String[] parts = origin.texts.get(0).split("\\|");
-                    if (parts.length >= 1) {
-                        meta.asn = parts[0].trim();
-                    }
-                }
-            }
-            String asnName = "-";
-            if (!meta.asn.equals("-")) {
-                DnsScreen.DnsAnswer as = DnsScreen.query("1.1.1.1", "AS" + meta.asn + ".asn.cymru.com", 16);
-                if (as.error == null && !as.texts.isEmpty()) {
-                    String[] parts = as.texts.get(0).split("\\|");
-                    if (parts.length >= 5) {
-                        asnName = parts[4].trim();
-                    }
-                }
-            }
-            final String ispName = asnName;
-            post(session, () -> showMeta(meta, ispName));
+            fillIsp(meta);
+            post(session, () -> showMeta(meta));
 
             NetProbe.RttStats latency = new NetProbe.RttStats();
             post(session, () -> heroLabel.setText("LATENSI"));
@@ -339,13 +318,29 @@ final class SpeedScreen extends ToolScreen {
         return mbps(total, System.nanoTime() - start);
     }
 
-    /** Info dari header cf-meta-* pada respons Cloudflare: IP publik, ASN, kota, dan server edge. */
+    /** Info jaringan HP: IP publik, ISP, ASN, dan server edge Cloudflare yang menjawab. */
     static final class Meta {
         String ip = "-";
-        String asn = "-";
         String colo = "-";
-        String country = "-";
+        String isp = "-";
+        String asn = "-";
         String city = "-";
+        String country = "-";
+    }
+
+    /** Kode data center Cloudflare yang umum dipakai Indonesia dan sekitarnya. */
+    private static String coloName(String code) {
+        switch (code) {
+            case "CGK": return "Jakarta";
+            case "SUB": return "Surabaya";
+            case "DPS": return "Denpasar";
+            case "SIN": return "Singapura";
+            case "KUL": return "Kuala Lumpur";
+            case "HKG": return "Hong Kong";
+            case "NRT": return "Tokyo";
+            case "SYD": return "Sydney";
+            default: return code;
+        }
     }
 
     private static Meta fetchMeta(String base) {
@@ -357,10 +352,12 @@ final class SpeedScreen extends ToolScreen {
             conn.setReadTimeout(8000);
             conn.connect();
             meta.ip = headerOr(conn, "cf-meta-ip", meta.ip);
-            meta.asn = headerOr(conn, "cf-meta-asn", meta.asn);
-            meta.colo = headerOr(conn, "cf-meta-colo", meta.colo);
-            meta.country = headerOr(conn, "cf-meta-country", meta.country);
-            meta.city = headerOr(conn, "cf-meta-city", meta.city);
+            // CF-RAY berakhiran kode data center, misalnya "...-CGK".
+            String ray = headerOr(conn, "CF-RAY", "");
+            int dash = ray.lastIndexOf('-');
+            if (dash >= 0 && dash < ray.length() - 1) {
+                meta.colo = ray.substring(dash + 1);
+            }
             try (InputStream in = conn.getInputStream()) {
                 while (in.read() >= 0) {
                     // Konten diabaikan; header sudah cukup.
@@ -381,11 +378,51 @@ final class SpeedScreen extends ToolScreen {
         return value == null || value.isEmpty() ? fallback : value;
     }
 
-    private void showMeta(Meta meta, String isp) {
-        ispView.setText(isp.equals("-") ? meta.asn : isp + " (AS" + meta.asn + ")");
+    /** Isi ISP, ASN, dan lokasi dari ipwho.is (HTTPS). Gagal diam-diam jika layanan tidak bisa dijangkau. */
+    private static void fillIsp(Meta meta) {
+        if (meta.ip.equals("-")) {
+            return;
+        }
+        HttpURLConnection conn = null;
+        try {
+            conn = (HttpURLConnection) new URL("https://ipwho.is/" + meta.ip).openConnection();
+            conn.setConnectTimeout(8000);
+            conn.setReadTimeout(8000);
+            StringBuilder sb = new StringBuilder();
+            try (InputStream in = conn.getInputStream()) {
+                byte[] buf = new byte[2048];
+                int n;
+                while (sb.length() < 16384 && (n = in.read(buf)) > 0) {
+                    sb.append(new String(buf, 0, n, java.nio.charset.StandardCharsets.UTF_8));
+                }
+            }
+            org.json.JSONObject d = new org.json.JSONObject(sb.toString());
+            if (!d.optBoolean("success", false)) {
+                return;
+            }
+            org.json.JSONObject c = d.optJSONObject("connection");
+            if (c != null) {
+                meta.isp = c.optString("isp", meta.isp);
+                meta.asn = String.valueOf(c.optLong("asn", 0));
+            }
+            meta.city = d.optString("city", meta.city);
+            meta.country = d.optString("country", meta.country);
+        } catch (IOException | RuntimeException | org.json.JSONException ignored) {
+            // Info ISP bersifat opsional.
+        } finally {
+            if (conn != null) {
+                conn.disconnect();
+            }
+        }
+    }
+
+    private void showMeta(Meta meta) {
+        ispView.setText(meta.isp.equals("-") ? "-" : meta.isp + (meta.asn.equals("0") || meta.asn.equals("-")
+                ? "" : " (AS" + meta.asn + ")"));
         ipView.setText(meta.ip);
         String place = meta.city.equals("-") ? meta.country : meta.city + ", " + meta.country;
-        serverView.setText("Edge " + meta.colo + " · " + place);
+        String colo = meta.colo.equals("-") ? "-" : coloName(meta.colo) + " (" + meta.colo + ")";
+        serverView.setText(colo + " · " + place);
     }
 
     private static double mbps(long bytes, long nanos) {

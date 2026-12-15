@@ -37,6 +37,8 @@ final class ToolsScreen extends ToolScreen {
                 () -> activity.openSubScreen(new PingScreen(activity)));
         item("DNS & domain", "IP sebuah domain, DNS yang dipakai, dan waktu respons tiap DNS.",
                 () -> activity.openSubScreen(new DnsScreen(activity)));
+        item("IPvFoo", "IPv4 dan IPv6 setiap domain yang dipanggil sebuah halaman, dengan ASN dan negara.",
+                () -> activity.openSubScreen(new IpvFooScreen(activity)));
         item("Port scan", "Periksa port TCP yang terbuka pada satu host.",
                 () -> activity.openSubScreen(new PortScanScreen(activity)));
         item("Cek pembaruan", "Periksa rilis APK terbaru di GitHub.",
